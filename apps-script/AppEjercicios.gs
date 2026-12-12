@@ -54,6 +54,7 @@ function doPost(e) {
         // Solo al primer guardado (n>0): marca el día en la tabla diaria. Un try/catch
         // aísla esa escritura para que jamás tumbe el guardado de la sesión (lo crítico).
         try { marcarDiaEntrenado_(s); } catch (err2) { Logger.log('marcarDiaEntrenado_ falló: ' + err2); }
+        try { guardarResumenSesion_(s); } catch (err3) { Logger.log('guardarResumenSesion_ falló: ' + err3); }
       }
     });
 
@@ -191,6 +192,59 @@ function leerHojaEjercicios_(hoja) {
   return sesiones;
 }
 
+// ── RESUMEN POR SESIÓN (calentamiento, movilidad y equilibrio) ─────────────────
+// Pestaña "Sesiones": UNA fila por sesión con los minutos de calentamiento y de
+// movilidad/equilibrio que pide la guía, y cuántos pasos se marcaron. Es una pestaña
+// aparte para no tocar la estructura de "Ejercicios" (una fila por serie).
+// Si la tabla diaria ya tuviera columnas Calentamiento_min o Movilidad_min, también
+// las rellena ese día (no las crea).
+var APP_HOJA_SESIONES = 'Sesiones';
+var APP_HEADERS_SESIONES = [
+  'Sesion_id', 'Fecha', 'Titulo', 'Duracion_min',
+  'Calentamiento_min', 'Calentamiento_pasos', 'Movilidad_min', 'Movilidad_pasos',
+];
+
+function guardarResumenSesion_(s) {
+  var b = s.bloques || {};
+  var cal = b.calentamiento || {}, mov = b.enfriamiento || {};
+  if (!b.calentamiento && !b.enfriamiento) return; // sesión sin bloques (Libre o app vieja)
+
+  var ss = SpreadsheetApp.openById(CFG.sheetId);
+  var hoja = ss.getSheetByName(APP_HOJA_SESIONES);
+  if (!hoja) {
+    hoja = ss.insertSheet(APP_HOJA_SESIONES);
+    hoja.getRange(1, 1, 1, APP_HEADERS_SESIONES.length).setValues([APP_HEADERS_SESIONES]);
+    hoja.setFrozenRows(1);
+  }
+  var fecha = s.fecha ? new Date(s.fecha) : new Date();
+  hoja.appendRow([
+    String(s.sesion_id || ''), fecha, String(s.titulo || ''),
+    numeroApp_(s.durMin) || '',
+    numeroApp_(cal.minutos) || 0, (cal.hechos || 0) + ' de ' + (cal.total || 0),  // texto: '4/4' lo convertiría en fecha
+    numeroApp_(mov.minutos) || 0, (mov.hechos || 0) + ' de ' + (mov.total || 0),
+  ]);
+
+  // Tabla diaria: solo si ya existen esas columnas.
+  var t = ubicarTablaDiaria_();
+  if (!t) return;
+  var iCal = t.col['calentamiento_min'], iMov = t.col['movilidad_min'];
+  if (iCal === undefined && iMov === undefined) return;
+  var claveDia = fechaBogota_(fecha);
+  var desde = t.headerRow + 2, last = t.sheet.getLastRow();
+  if (last < desde) return;
+  var fechas = t.sheet.getRange(desde, t.col['fecha'] + 1, last - desde + 1, 1).getValues();
+  for (var i = 0; i < fechas.length; i++) {
+    var c = fechas[i][0];
+    if (c === '' || c == null) break;
+    var f = (c && typeof c.getTime === 'function') ? c : new Date(c);
+    if (!isNaN(f.getTime()) && fechaBogota_(f) === claveDia) {
+      if (iCal !== undefined) t.sheet.getRange(desde + i, iCal + 1).setValue(numeroApp_(cal.minutos) || 0);
+      if (iMov !== undefined) t.sheet.getRange(desde + i, iMov + 1).setValue(numeroApp_(mov.minutos) || 0);
+      return;
+    }
+  }
+}
+
 // ── HISTORIAL PARA LA APP ─────────────────────────────────────────────────────
 // Devuelve TODAS las sesiones de la pestaña Ejercicios con el mismo formato que la app
 // envía ({sesion_id, fecha, titulo, durMin, sets:[{ej, grupo, tipo, serie, peso, reps,
@@ -239,6 +293,20 @@ function historialParaApp_() {
     });
   }
   var lista = orden.map(function (k) { return porSesion[k]; });
+  var hs = ss.getSheetByName(APP_HOJA_SESIONES);
+  if (hs && hs.getLastRow() >= 2) {
+    var vs = hs.getRange(2, 1, hs.getLastRow() - 1, APP_HEADERS_SESIONES.length).getValues();
+    vs.forEach(function (f) {
+      var id = texto(f[0]), ses = porSesion[id];
+      if (!ses) return;
+      function pasos(t) { var m = String(t || '').match(/\d+/g) || []; return { hechos: Number(m[0]) || 0, total: Number(m[1]) || 0 }; }
+      var c = pasos(f[5]), m = pasos(f[7]);
+      ses.bloques = {
+        calentamiento: { hechos: c.hechos, total: c.total, minutos: numeroApp_(f[4]) || 0 },
+        enfriamiento: { hechos: m.hechos, total: m.total, minutos: numeroApp_(f[6]) || 0 },
+      };
+    });
+  }
   lista.sort(function (a, b) { return new Date(b.fecha) - new Date(a.fecha); });
   return lista;
 }
