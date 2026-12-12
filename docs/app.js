@@ -22,6 +22,7 @@
   var RUTINAS_KEY = 'migym_rutinas_custom_v1';
   var HIST_MAX = 400;
   var SECRETO_KEY = 'migym_secreto_v1';
+  var RECUPERADO_KEY = 'migym_historial_recuperado_v1';
 
   // ── 1. Estado y configuración global ───────────────────────────────────────
   var sesion = null;
@@ -2321,6 +2322,7 @@
           escribirCola([]);
           marcarSubidas(cola);
           marcarEstado('ok');
+          if (!localStorage.getItem(RECUPERADO_KEY)) setTimeout(function () { recuperarHistorial(false); }, 1500);
           aviso('Subido: ' + (res.sesiones || cola.length) + ' sesión(es) a Google Sheets.');
         } else {
           marcarEstado('error');
@@ -2338,6 +2340,62 @@
         aviso('Sin conexión a internet. Reintentando después.', true);
         actualizarPendientes();
       });
+  }
+
+  // Descarga el historial guardado en la Sheet y lo une al del celular (sin duplicar
+  // por sesion_id). Sirve para un celular nuevo o si el navegador borró los datos.
+  function recuperarHistorial(manual) {
+    if (!CFG.EXEC_URL) { if (manual) aviso('Falta la URL del backend en config.js.', true); return; }
+    if (!navigator.onLine) { if (manual) aviso('Necesitas internet para recuperar el historial.', true); return; }
+    var secreto = manual ? secretoParaSubir() : obtenerSecreto();
+    if (!secreto) return;
+    if (manual) aviso('Descargando tu historial de Google Sheets…');
+    marcarEstado('sinc');
+    fetch(CFG.EXEC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secreto: secreto, accion: 'historial' }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        marcarEstado('ok');
+        if (!res || !res.ok) {
+          if (/autoriz/i.test((res && res.error) || '')) {
+            localStorage.removeItem(SECRETO_KEY);
+            if (manual) aviso('Clave incorrecta. Vuelve a intentarlo.', true);
+          } else if (manual) {
+            aviso('No se pudo recuperar: ' + ((res && res.error) || '?'), true);
+          }
+          return;
+        }
+        if (!Array.isArray(res.sesiones)) {
+          if (manual) aviso('Actualiza el Apps Script (nueva versión) para poder recuperar el historial.', true);
+          return;
+        }
+        var n = unirHistorial(res.sesiones);
+        try { localStorage.setItem(RECUPERADO_KEY, '1'); } catch (e) {}
+        aviso(n ? 'Historial recuperado: ' + n + ' sesión(es) desde Google Sheets.' : 'Tu historial ya estaba al día.');
+        if (n && !sesion) irATab(tabActual && TABS.indexOf(tabActual) >= 0 ? tabActual : 'dashboard');
+      })
+      .catch(function () {
+        marcarEstado('error');
+        if (manual) aviso('Sin conexión con Google Sheets. Intenta de nuevo.', true);
+      });
+  }
+
+  function unirHistorial(sesiones) {
+    var hist = leerHistorial(), ids = {}, nuevas = 0;
+    hist.forEach(function (h) { ids[h.payload.sesion_id] = true; });
+    sesiones.forEach(function (p) {
+      if (!p || !p.sesion_id || ids[p.sesion_id] || !p.sets || !p.sets.length) return;
+      ids[p.sesion_id] = true;
+      hist.push({ payload: p, subida: true, guardadaEn: new Date(p.fecha).getTime() || Date.now() });
+      nuevas++;
+    });
+    if (!nuevas) return 0;
+    hist.sort(function (a, b) { return new Date(b.payload.fecha) - new Date(a.payload.fecha); });
+    escribirHistorial(hist.slice(0, HIST_MAX));
+    return nuevas;
   }
 
   function marcarEstado(clase) {
@@ -2579,6 +2637,7 @@
       }
     });
     $('btn-exportar-datos').addEventListener('click', exportarDatos);
+    $('btn-recuperar-historial').addEventListener('click', function () { recuperarHistorial(true); });
     $('btn-importar-datos').addEventListener('click', function () {
       $('input-archivo-importar').click();
     });
@@ -2590,6 +2649,8 @@
 
     recuperarBorrador();
     restaurarDescanso();
+    // Celular nuevo (historial vacío) con clave ya guardada: recupera solo.
+    if (!leerHistorial().length && obtenerSecreto()) recuperarHistorial(false);
     sincronizar();
 
     if ('serviceWorker' in navigator) {

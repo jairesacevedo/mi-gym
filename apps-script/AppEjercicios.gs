@@ -37,6 +37,11 @@ function doPost(e) {
     var esperado = PropertiesService.getScriptProperties().getProperty('APP_SECRETO');
     if (!esperado || body.secreto !== esperado) return jsonSalida_({ ok: false, error: 'no autorizado' });
 
+    // Lectura: la app pide su historial (celular nuevo o borrado). Mismo secreto.
+    if (body.accion === 'historial') {
+      return jsonSalida_({ ok: true, sesiones: historialParaApp_() });
+    }
+
     // Permite mandar una sesión suelta o varias en un lote (cola offline de la app).
     var sesiones = body.sesiones || (body.sesion ? [body.sesion] : []);
     if (!sesiones.length) return jsonSalida_({ ok: false, error: 'sin sesiones' });
@@ -184,6 +189,58 @@ function leerHojaEjercicios_(hoja) {
     .filter(function (s) { return s.sets.length; });
   sesiones.sort(function (a, b) { return a.fecha.getTime() - b.fecha.getTime(); });
   return sesiones;
+}
+
+// ── HISTORIAL PARA LA APP ─────────────────────────────────────────────────────
+// Devuelve TODAS las sesiones de la pestaña Ejercicios con el mismo formato que la app
+// envía ({sesion_id, fecha, titulo, durMin, sets:[{ej, grupo, tipo, serie, peso, reps,
+// altura_cm, segundos, rpe, nota}]}), para reconstruir el historial en un celular nuevo.
+// Excluye las filas de prueba (PRUEBA-...). Orden: más reciente primero.
+function historialParaApp_() {
+  var ss = SpreadsheetApp.openById(CFG.sheetId);
+  var hoja = ss.getSheetByName(APP_HOJA);
+  if (!hoja || hoja.getLastRow() < 2) return [];
+  var values = hoja.getDataRange().getValues();
+  var H = {};
+  values[0].forEach(function (h, i) { H[normApp_(h)] = i; });
+  function celda(fila, k) { return H[k] === undefined ? '' : fila[H[k]]; }
+  function esFecha(v) { return v && typeof v.getTime === 'function'; }
+  function texto(v) { return esFecha(v) ? v.toISOString() : String(v == null ? '' : v).trim(); }
+
+  var porSesion = {}, orden = [];
+  for (var r = 1; r < values.length; r++) {
+    var fila = values[r];
+    var id = texto(celda(fila, 'sesion_id'));
+    var ej = texto(celda(fila, 'ejercicio'));
+    if (!id || !ej || id.indexOf('PRUEBA-') === 0) continue;
+    if (!porSesion[id]) {
+      var f = celda(fila, 'fecha');
+      var fecha = esFecha(f) ? f : new Date(f);
+      porSesion[id] = {
+        sesion_id: id,
+        fecha: isNaN(fecha.getTime()) ? id : fecha.toISOString(),
+        titulo: texto(celda(fila, 'titulo')),
+        durMin: numeroApp_(celda(fila, 'duracion_min')) || 0,
+        sets: [],
+      };
+      orden.push(id);
+    }
+    porSesion[id].sets.push({
+      ej: ej,
+      grupo: texto(celda(fila, 'grupo')),
+      tipo: texto(celda(fila, 'tipo')) || 'peso_reps',
+      serie: numeroApp_(celda(fila, 'serie')) || (porSesion[id].sets.length + 1),
+      peso: numeroApp_(celda(fila, 'peso')) || 0,
+      reps: numeroApp_(celda(fila, 'reps')) || 0,
+      altura_cm: numeroApp_(celda(fila, 'altura_cm')),
+      segundos: numeroApp_(celda(fila, 'segundos')),
+      rpe: numeroApp_(celda(fila, 'rpe')),
+      nota: texto(celda(fila, 'nota')),
+    });
+  }
+  var lista = orden.map(function (k) { return porSesion[k]; });
+  lista.sort(function (a, b) { return new Date(b.fecha) - new Date(a.fecha); });
+  return lista;
 }
 
 // ── UTILIDADES LOCALES (con sufijo App_ para no chocar con las del motor) ──────
