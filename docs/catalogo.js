@@ -26,6 +26,8 @@ window.MIGYM_CATALOGO = {
   // Reglas de la guía. La app ya aplica la sobrecarga (+2.5 kg al tocar el tope del rango).
   reglas: {
     incrementoKg: 2.5,
+    metaSemanal: 2,   // mínimo de entrenos para que una semana cuente en la racha
+
     descarga: 'Cada 5–6 semanas (o cuando el informe lo indique): una semana con −40% del peso.',
     consistencia: 'Si pierdes un día no se recupera al siguiente. Máximo 4 sesiones por semana.',
   },

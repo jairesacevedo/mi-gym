@@ -971,13 +971,17 @@
     return out;
   }
 
+  function metaSemanal() { return (CAT.reglas && CAT.reglas.metaSemanal) || 2; }
+
   function rachaSemanas() {
     var ini = inicioSemana(new Date()), racha = 0, i = 0;
     for (;;) {
       var desde = new Date(ini.getTime() - i * 7 * 864e5);
       var hasta = new Date(desde.getTime() + 7 * 864e5);
       var n = agregarSemana(desde, hasta).nSesiones;
-      if (n > 0) racha++;
+      // Una semana cuenta si llega a la meta (por defecto 2 entrenos). La semana en
+      // curso no rompe la racha mientras no termine.
+      if (n >= metaSemanal()) racha++;
       else if (i > 0) break;
       else if (i === 0) { i++; continue; }
       i++;
@@ -1260,7 +1264,10 @@
     $('dash-fecha-hoy').textContent = fmtFechaCorta(new Date()) + (diaPlan ? ' · Hoy toca ' + diaPlan.nombre.split(' —')[0] : ' · Día de descanso activo');
 
     var racha = rachaSemanas();
-    $('dash-racha').textContent = '🔥 ' + racha + (racha === 1 ? ' semana' : ' semanas');
+    var nEstaSemana = sesionesSemanaActual(), meta = metaSemanal();
+    $('dash-racha').textContent = '🔥 ' + racha + (racha === 1 ? ' semana' : ' semanas') +
+      ' · ' + Math.min(nEstaSemana, 99) + '/' + meta + (nEstaSemana >= meta ? ' ✓' : '');
+    $('dash-racha').title = 'Racha: semanas seguidas con al menos ' + meta + ' entrenos. Esta semana: ' + nEstaSemana + '.';
 
     // 1. Matriz interactiva de días de la semana (L M X J V S D)
     var lun = inicioSemana(new Date());
@@ -1278,7 +1285,8 @@
       });
       var entrenado = sesionesDia.length > 0;
       var plan = rutinaDelDia(fechaDia.getDay());
-      var perdido = plan && !entrenado && isoDia < hoyKey;
+      // Solo marca en rojo si el día ya pasó y la semana aún no cumple la meta.
+      var perdido = plan && !entrenado && isoDia < hoyKey && sesionesSemanaActual() < metaSemanal();
       var cardDia = el('div', 'dash-dia-card' + (esHoy ? ' hoy' : '') + (entrenado ? ' entrenado' : '') +
         (plan ? ' plan' : ' libre') + (perdido ? ' perdido' : ''));
       cardDia.title = plan ? plan.nombre : 'Descanso';
@@ -1476,7 +1484,7 @@
     var n = semanasDesdeDescarga();
     if (n < 5) return;
     cont.className = 'aviso-descarga';
-    cont.appendChild(el('strong', null, '🔋 Llevas ' + n + ' semanas seguidas entrenando'));
+    cont.appendChild(el('strong', null, '🔋 Llevas ' + n + ' semanas seguidas cumpliendo tu meta (' + metaSemanal() + '+ entrenos)'));
     cont.appendChild(el('span', null, (CAT.reglas && CAT.reglas.descarga) || 'Toca semana de descarga: −40% del peso.'));
     // Sábado o domingo: la descarga se programa para la semana que empieza el lunes.
     var finDeSemana = [0, 6].indexOf(new Date().getDay()) >= 0;
