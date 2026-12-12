@@ -361,22 +361,22 @@
     [/tuck ?jump/, 'tuck_jump'],
 
     [/incline|inclinad/, 'banca_inclinada'],
-    [/bench|banca|press de pecho/, 'banca'],
+    [/bench|banca|press de pecho|chest press|crossover|pec deck|fly$|apertura/, 'banca'],
     [/shoulder press|press militar|press de hombro|overhead press/, 'press_hombro'],
     [/lateral raise|elevacion lateral|vuelo lateral/, 'elevacion_lateral'],
-    [/pushdown|triceps|extension de triceps/, 'pushdown'],
+    [/pushdown|triceps|extension de triceps|skull|frances/, 'pushdown'],
     [/dip|fondo/, 'fondos'],
 
     [/pull-?up|chin-?up|dominad/, 'dominada'],
     [/pulldown|jalon/, 'jalon'],
-    [/seated row|low row|remo sentado|remo en polea/, 'remo_sentado'],
+    [/seated row|low row|remo sentado|remo en polea|face pull|rear delt/, 'remo_sentado'],
 
     [/leg curl|femoral|lying curl/, 'leg_curl'],
     [/leg extension|extension de pierna|cuadricep/, 'leg_extension'],
     [/leg press|prensa/, 'prensa'],
     [/calf|pantorrilla|gemelo/, 'pantorrilla'],
-    [/deadlift|peso muerto|straight leg|rdl|hip hinge/, 'peso_muerto'],
-    [/hip thrust|puente de gluteo|glute bridge/, 'hip_thrust'],
+    [/deadlift|peso muerto|straight leg|rdl|hip hinge|back extension|hiperextension/, 'peso_muerto'],
+    [/hip thrust|puente de gluteo|glute bridge|kickback|abduction|adduction/, 'hip_thrust'],
     [/lunge|zancada|bulgar|step-?up/, 'zancada'],
     [/goblet/, 'sentadilla_goblet'],
     [/squat|sentadilla/, 'sentadilla'],
@@ -388,7 +388,9 @@
     [/plancha|plank/, 'plancha'],
     [/colgad|hanging|elevacion de pierna/, 'colgado'],
     [/rueda|ab ?wheel|roll-?out/, 'rueda'],
-    [/crunch|abdominal|sit-?up/, 'crunch'],
+    [/crunch|abdominal|sit-?up|russian twist/, 'crunch'],
+    [/climb|trepa/, 'dominada'],
+    [/slam/, 'jump_squat'],
   ];
 
   var POR_GRUPO = {

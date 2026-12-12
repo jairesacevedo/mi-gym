@@ -30,6 +30,12 @@
   var descansoTotal = 90;
   var descansoRestante = 0;
   var descansoPausado = false;
+  var descansoFin = 0;          // hora (ms) en que termina el descanso si está corriendo
+  var descansoNombre = '';
+  var descansoPausaMs = 0;      // lo que faltaba (ms) en el momento de pausar
+  var wakeLock = null;
+  var audioCtx = null;
+  var DESCANSO_KEY = 'migym_descanso_v1';
   var tabActual = 'entrenar';
   var rutinaEditando = null; // para el modal de edición de rutina
 
@@ -46,6 +52,7 @@
   var resMetricaId = 'volumen';
   var recGrupo = 'Todos';
 
+  var NOMBRE_DIA = ['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, txt) {
     var e = document.createElement(tag);
@@ -197,9 +204,9 @@
   function reproducirAlertaDescanso() {
     if (!prefs.audioDescanso) return;
     try {
-      var AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      var ctx = new AudioCtx();
+      var ctx = obtenerAudio();
+      if (!ctx) return;
+      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
 
       var notas = [
         { f: 880, dur: 0.12, inicio: 0 },
@@ -222,6 +229,28 @@
         osc.start(ctx.currentTime + n.inicio);
         osc.stop(ctx.currentTime + n.inicio + n.dur);
       });
+    } catch (e) {}
+  }
+
+  // Un solo AudioContext para toda la app. iPhone solo deja sonar audio si el contexto
+  // se creó o se "despertó" durante un toque del usuario: por eso se desbloquea al
+  // marcar la serie (que es lo que arranca el descanso) y luego se reutiliza.
+  function obtenerAudio() {
+    if (audioCtx) return audioCtx;
+    var AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try { audioCtx = new AudioCtx(); } catch (e) { audioCtx = null; }
+    return audioCtx;
+  }
+  function desbloquearAudio() {
+    if (!prefs.audioDescanso) return;
+    var ctx = obtenerAudio();
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
+      // Un sonido mudo de 1 muestra termina de habilitar el audio en Safari.
+      var b = ctx.createBuffer(1, 1, 22050), src = ctx.createBufferSource();
+      src.buffer = b; src.connect(ctx.destination); src.start(0);
     } catch (e) {}
   }
 
@@ -416,7 +445,9 @@
       var tit = el('span', 'rutina-tit', r.nombre);
       cab.appendChild(tit);
       if (r.esCustom) cab.appendChild(el('span', 'chip nuevo', 'Personalizada'));
+      else if (r.dia != null) cab.appendChild(el('span', 'chip', NOMBRE_DIA[r.dia]));
       card.appendChild(cab);
+      if (r.enfoque) card.appendChild(el('small', 'ayuda rutina-enfoque', r.enfoque));
 
       var nEj = r.ejercicios ? r.ejercicios.length : 0;
       var resumen = nEj > 0
@@ -463,9 +494,13 @@
       ejercicios: (r.ejercicios || []).map(function (e) {
         return {
           nombre: e.nombre, grupo: e.grupo, tipo: e.tipo || 'peso_reps',
-          series: e.series || 3, reps: e.reps || '8-10', descanso: e.descanso || 90
+          series: e.series || 3, reps: e.reps || '8-10', descanso: e.descanso || 90,
+          equipo: e.equipo || '', alt: e.alt || '', tip: e.tip || ''
         };
-      })
+      }),
+      calentamiento: (r.calentamiento || []).slice(),
+      enfriamiento: (r.enfriamiento || []).slice(),
+      enfoque: r.enfoque || ''
     };
     abrirEditorRutina(nueva);
   }
@@ -611,9 +646,12 @@
       musCont.appendChild(el('span', 'chip-musculo sec', m));
     });
 
-    // Pautas técnicas
+    // Pautas técnicas (primero las de tu gimnasio, si el catálogo las tiene)
     var tipsCont = $('tecnica-tips');
     tipsCont.innerHTML = '';
+    var cat = buscarEnCatalogo(nombre) || {};
+    if (cat.equipo) tipsCont.appendChild(el('li', 'tip-equipo', '📍 En tu gym: ' + cat.equipo + (cat.alt ? ' · Alternativa: ' + cat.alt : '')));
+    if (cat.tip) tipsCont.appendChild(el('li', 'tip-equipo', cat.tip));
     (info.tips || []).forEach(function (t) {
       tipsCont.appendChild(el('li', null, t));
     });
@@ -622,24 +660,84 @@
   }
 
   // ── 8. Temporizador de Descanso Circular Flotante ───────────────────────────
+  // El descanso se mide con la HORA DE FIN, no restando 1 cada segundo. Así no se
+  // atrasa ni se congela cuando el celular bloquea la pantalla o pausa la app: al
+  // volver, se recalcula con el reloj y, si ya terminó, avisa en ese momento.
+  // El estado se guarda en el celular para sobrevivir a una recarga de la app.
+  function segundosRestantes() {
+    if (descansoPausado) return Math.max(0, Math.ceil(descansoPausaMs / 1000));
+    return Math.max(0, Math.ceil((descansoFin - Date.now()) / 1000));
+  }
+
+  function guardarDescanso() {
+    try {
+      localStorage.setItem(DESCANSO_KEY, JSON.stringify({
+        fin: descansoFin, total: descansoTotal, pausado: descansoPausado,
+        pausaMs: descansoPausaMs, nombre: descansoNombre,
+      }));
+    } catch (e) {}
+  }
+
   function iniciarDescanso(seg, nombreEj) {
     descansoTotal = seg || 90;
     descansoRestante = descansoTotal;
+    descansoFin = Date.now() + descansoTotal * 1000;
     descansoPausado = false;
-    $('descanso-pausa').textContent = 'Pausar';
-    $('descanso-ej-nom').textContent = nombreEj ? 'Siguiente: ' + nombreEj : 'Tiempo de descanso';
+    descansoNombre = nombreEj || '';
+    desbloquearAudio();
+    guardarDescanso();
+    mostrarDescanso();
+  }
 
+  function mostrarDescanso() {
+    $('descanso-pausa').textContent = descansoPausado ? 'Reanudar' : 'Pausar';
+    $('descanso-ej-nom').textContent = descansoNombre ? 'Siguiente: ' + descansoNombre : 'Tiempo de descanso';
+    $('descanso').classList.remove('suena');
     mostrar('descanso');
-    actualizarDescansoUI();
-
+    pedirPantallaEncendida();
     clearInterval(descansoInt);
-    descansoInt = setInterval(function () {
-      if (!descansoPausado) {
-        descansoRestante--;
-        actualizarDescansoUI();
-        if (descansoRestante <= 0) finDescanso();
-      }
-    }, 1000);
+    descansoInt = setInterval(tickDescanso, 250);
+    tickDescanso();
+  }
+
+  function tickDescanso() {
+    descansoRestante = segundosRestantes();
+    actualizarDescansoUI();
+    if (!descansoPausado && descansoRestante <= 0) finDescanso();
+  }
+
+  function ajustarDescanso(deltaSeg) {
+    if (!descansoInt) return;
+    if (descansoPausado) {
+      descansoPausaMs = Math.max(0, descansoPausaMs + deltaSeg * 1000);
+    } else {
+      descansoFin = Math.max(Date.now(), descansoFin + deltaSeg * 1000);
+    }
+    descansoTotal = Math.max(descansoTotal, segundosRestantes());
+    guardarDescanso();
+    tickDescanso();
+  }
+
+  function alternarPausaDescanso() {
+    if (!descansoInt) return;
+    if (descansoPausado) {
+      descansoFin = Date.now() + descansoPausaMs;
+      descansoPausado = false;
+    } else {
+      descansoPausaMs = Math.max(0, descansoFin - Date.now());
+      descansoPausado = true;
+    }
+    $('descanso-pausa').textContent = descansoPausado ? 'Reanudar' : 'Pausar';
+    guardarDescanso();
+    tickDescanso();
+  }
+
+  function detenerDescanso() {
+    clearInterval(descansoInt);
+    descansoInt = null;
+    descansoPausado = false;
+    try { localStorage.removeItem(DESCANSO_KEY); } catch (e) {}
+    soltarPantallaEncendida();
   }
 
   function actualizarDescansoUI() {
@@ -656,15 +754,63 @@
   }
 
   function finDescanso() {
-    clearInterval(descansoInt);
+    var atraso = Date.now() - descansoFin; // ms desde que debió terminar
+    detenerDescanso();
     var d = $('descanso');
+    if (atraso > 120000) {
+      // Terminó hace rato con la app cerrada: no tiene sentido sonar ahora.
+      ocultar('descanso');
+      aviso('Tu descanso terminó hace ' + fmtTiempo(Math.round(atraso / 1000)) + '.');
+      return;
+    }
     d.classList.add('suena');
     reproducirAlertaDescanso();
     vibrar([250, 100, 250]);
     setTimeout(function () {
       d.classList.remove('suena');
-      ocultar('descanso');
+      if (!descansoInt) ocultar('descanso');
     }, 2200);
+  }
+
+  // Al volver a la app (desbloquear pantalla, cambiar de app y regresar) se
+  // recalcula enseguida y se vuelve a pedir la pantalla encendida.
+  function alVolverALaApp() {
+    if (document.visibilityState !== 'visible' || !descansoInt) return;
+    pedirPantallaEncendida();
+    tickDescanso();
+  }
+
+  // Retoma un descanso que estaba corriendo si la app se recargó o el sistema la cerró.
+  function restaurarDescanso() {
+    try {
+      var g = JSON.parse(localStorage.getItem(DESCANSO_KEY));
+      if (!g || !g.fin) return;
+      descansoTotal = g.total || 90;
+      descansoFin = g.fin;
+      descansoPausado = !!g.pausado;
+      descansoPausaMs = g.pausaMs || 0;
+      descansoNombre = g.nombre || '';
+      if (!descansoPausado && Date.now() - descansoFin > 120000) {
+        localStorage.removeItem(DESCANSO_KEY);
+        return;
+      }
+      mostrarDescanso();
+    } catch (e) {}
+  }
+
+  // Mantiene la pantalla encendida mientras corre el descanso (si el navegador lo
+  // permite: Chrome Android y Safari 16.4+). El sistema la suelta solo al ocultar la app.
+  function pedirPantallaEncendida() {
+    if (!('wakeLock' in navigator) || wakeLock) return;
+    try {
+      navigator.wakeLock.request('screen').then(function (wl) {
+        wakeLock = wl;
+        wl.addEventListener('release', function () { wakeLock = null; });
+      }).catch(function () {});
+    } catch (e) {}
+  }
+  function soltarPantallaEncendida() {
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
   }
 
   // ── 9. Consultas al Historial y Estadísticas ────────────────────────────────
@@ -1210,6 +1356,10 @@
   function sesionSugerida() {
     var conPlan = todasLasRutinas().filter(function (s) { return s.ejercicios && s.ejercicios.length; });
     if (!conPlan.length) return null;
+    // La guía fija un día para cada sesión (lun/mar/jue/vie) y un día perdido no se recupera.
+    var hoy = new Date().getDay();
+    var delDia = conPlan.filter(function (s) { return s.dia === hoy; })[0];
+    if (delDia) return delDia.nombre;
     var hist = leerHistorial();
     for (var i = 0; i < hist.length; i++) {
       for (var j = 0; j < conPlan.length; j++) {
@@ -1231,7 +1381,7 @@
   }
 
   // ── 12. Sesión en Curso (Entrenamiento Activo) ──────────────────────────────
-  var INC_KG = 2.5;
+  var INC_KG = (CAT.reglas && CAT.reglas.incrementoKg) || 2.5;
 
   function iniciarSesion(plantilla) {
     if (sesion && !confirm('Tienes un entrenamiento en curso. ¿Descartarlo y empezar este nuevo?')) return;
@@ -1241,6 +1391,10 @@
       titulo: plantilla.nombre,
       peso_hoy: '',
       ejercicios: (plantilla.ejercicios || []).map(clonarEjercicio),
+      bloques: {
+        calentamiento: (plantilla.calentamiento || []).map(function (t) { return { txt: t, hecho: false }; }),
+        enfriamiento: (plantilla.enfriamiento || []).map(function (t) { return { txt: t, hecho: false }; }),
+      },
     };
     guardarBorrador();
     abrirSesion();
@@ -1251,7 +1405,13 @@
       nombre: e.nombre, grupo: e.grupo, tipo: e.tipo || 'peso_reps', reps: e.reps || '', img: e.img || '',
       guia: (e.series || '') + ' × ' + (e.reps || '') + ' · descanso ' + fmtTiempo(e.descanso || 90),
       descanso: e.descanso || 90, nuevo: !!e.nuevo, nota: '', series: [],
+      equipo: e.equipo || '', alt: e.alt || '', tip: e.tip || '',
     };
+    // Rutinas viejas o ejercicios añadidos a mano: completa el equipo desde el catálogo.
+    if (!ej.equipo) {
+      var base = buscarEnCatalogo(e.nombre) || {};
+      ej.equipo = base.equipo || ''; ej.alt = ej.alt || base.alt || ''; ej.tip = ej.tip || base.tip || '';
+    }
     var n = e.series || 1;
     for (var i = 0; i < n; i++) ej.series.push(nuevaSerie());
     return ej;
@@ -1296,8 +1456,42 @@
     var cont = $('lista-ejercicios');
     cont.innerHTML = '';
     piesEjercicio = [];
+    var bl = sesion.bloques || {};
+    if (bl.calentamiento && bl.calentamiento.length) cont.appendChild(tarjetaBloque('Calentamiento', '🔥', bl.calentamiento));
     sesion.ejercicios.forEach(function (ej, idx) { cont.appendChild(tarjetaEjercicio(ej, idx)); });
+    if (bl.enfriamiento && bl.enfriamiento.length) cont.appendChild(tarjetaBloque('Movilidad y equilibrio', '🧘', bl.enfriamiento));
     actualizarStatsSesion();
+  }
+
+  // Lista marcable para el calentamiento y el cierre (movilidad + equilibrio) de la guía.
+  function tarjetaBloque(titulo, icono, items) {
+    var caja = el('div', 'bloque-rutina');
+    var cab = el('div', 'bloque-cab');
+    cab.appendChild(el('strong', null, icono + ' ' + titulo));
+    var cuenta = el('span', 'bloque-cuenta');
+    cab.appendChild(cuenta);
+    caja.appendChild(cab);
+    function contar() {
+      var n = items.filter(function (it) { return it.hecho; }).length;
+      cuenta.textContent = n + '/' + items.length;
+      caja.classList.toggle('completo', n === items.length);
+    }
+    items.forEach(function (it) {
+      var fila = el('button', 'bloque-item' + (it.hecho ? ' hecho' : ''));
+      fila.type = 'button';
+      fila.appendChild(el('span', 'bloque-check', it.hecho ? '✓' : '○'));
+      fila.appendChild(el('span', 'bloque-txt', it.txt));
+      fila.addEventListener('click', function () {
+        it.hecho = !it.hecho;
+        fila.classList.toggle('hecho', it.hecho);
+        fila.firstChild.textContent = it.hecho ? '✓' : '○';
+        contar();
+        guardarBorrador();
+      });
+      caja.appendChild(fila);
+    });
+    contar();
+    return caja;
   }
 
   function tarjetaEjercicio(ej, idx) {
@@ -1308,6 +1502,8 @@
     var tit = el('div', 'ej-tit');
     tit.appendChild(el('h3', null, ej.nombre));
     tit.appendChild(el('span', 'guia', ej.guia));
+    if (ej.equipo) tit.appendChild(el('span', 'equipo', '📍 ' + ej.equipo));
+    if (ej.alt) tit.appendChild(el('span', 'equipo alt', 'Alternativa: ' + ej.alt));
     cab.appendChild(tit);
     var lado = el('div', 'ej-lado');
     lado.appendChild(el('span', 'chip' + (ej.nuevo ? ' nuevo' : ''), ej.nuevo ? 'nuevo' : ej.grupo));
@@ -1775,8 +1971,11 @@
 
   function repetirSesion(p) {
     if (sesion && !confirm('Tienes una sesión en curso. ¿Descartarla y empezar esta?')) return;
+    var original = todasLasRutinas().filter(function (r) { return r.nombre === p.titulo; })[0] || {};
     var plantilla = {
       nombre: p.titulo || 'Sesión',
+      calentamiento: original.calentamiento || [],
+      enfriamiento: original.enfriamiento || [],
       ejercicios: agruparPorEjercicio(p.sets).map(function (g) {
         var base = buscarEnCatalogo(g.ej) || {};
         return {
@@ -1787,6 +1986,7 @@
           reps: base.reps || '',
           descanso: base.descanso || 90,
           img: base.img || '',
+          equipo: base.equipo || '', alt: base.alt || '', tip: base.tip || '',
         };
       }),
     };
@@ -2044,6 +2244,8 @@
 
     localStorage.removeItem(BORRADOR_KEY);
     clearInterval(cronoSesionInt);
+    detenerDescanso();
+    ocultar('descanso');
     sesion = null;
 
     irATab('dashboard');
@@ -2083,7 +2285,17 @@
       titulo: sesion.titulo,
       durMin: Math.max(1, Math.round((Date.now() - sesion.inicio) / 60000)),
       sets: sets,
+      bloques: resumenBloques(),
     };
+  }
+
+  function resumenBloques() {
+    var bl = (sesion && sesion.bloques) || {}, out = {};
+    ['calentamiento', 'enfriamiento'].forEach(function (k) {
+      var items = bl[k] || [];
+      if (items.length) out[k] = { hechos: items.filter(function (i) { return i.hecho; }).length, total: items.length };
+    });
+    return out;
   }
 
   function sincronizar() {
@@ -2148,6 +2360,8 @@
   function descartarSesion() {
     if (!confirm('¿Descartar esta sesión sin guardar?')) return;
     clearInterval(cronoSesionInt);
+    detenerDescanso();
+    ocultar('descanso');
     sesion = null;
     localStorage.removeItem(BORRADOR_KEY);
     irATab('dashboard');
@@ -2295,7 +2509,8 @@
       abrirSelector(function (ej) {
         rutinaEditando.ejercicios.push({
           nombre: ej.nombre, grupo: ej.grupo, tipo: ej.tipo || 'peso_reps',
-          series: 3, reps: '8-10', descanso: 90
+          series: ej.series || 3, reps: ej.reps || '8-10', descanso: ej.descanso || 90,
+          equipo: ej.equipo || '', alt: ej.alt || '', tip: ej.tip || ''
         });
         pintarEjerciciosEditorRutina();
       });
@@ -2321,22 +2536,16 @@
     $('btn-det-volver').addEventListener('click', function () { irATab('historial'); });
 
     // Descanso flotante
-    $('descanso-menos').addEventListener('click', function () {
-      descansoRestante = Math.max(0, descansoRestante - 15);
-      actualizarDescansoUI();
-    });
-    $('descanso-mas').addEventListener('click', function () {
-      descansoRestante += 15;
-      actualizarDescansoUI();
-    });
-    $('descanso-pausa').addEventListener('click', function () {
-      descansoPausado = !descansoPausado;
-      $('descanso-pausa').textContent = descansoPausado ? 'Reanudar' : 'Pausar';
-    });
+    $('descanso-menos').addEventListener('click', function () { ajustarDescanso(-15); });
+    $('descanso-mas').addEventListener('click', function () { ajustarDescanso(15); });
+    $('descanso-pausa').addEventListener('click', alternarPausaDescanso);
     $('descanso-saltar').addEventListener('click', function () {
-      clearInterval(descansoInt);
+      detenerDescanso();
       ocultar('descanso');
     });
+    document.addEventListener('visibilitychange', alVolverALaApp);
+    window.addEventListener('pageshow', alVolverALaApp);
+    window.addEventListener('focus', alVolverALaApp);
 
     // Modal de técnica
     $('btn-tecnica-cerrar').addEventListener('click', function () { ocultar('modal-tecnica'); });
@@ -2380,6 +2589,7 @@
     window.addEventListener('online', sincronizar);
 
     recuperarBorrador();
+    restaurarDescanso();
     sincronizar();
 
     if ('serviceWorker' in navigator) {

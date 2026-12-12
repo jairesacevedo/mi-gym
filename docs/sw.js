@@ -1,6 +1,6 @@
 /* sw.js — Service worker. Cachea el shell para que la app abra sin señal.
    Sube el número de CACHE cuando cambies archivos para forzar recarga. */
-var CACHE = 'migym-v9';
+var CACHE = 'migym-v10';
 var SHELL = [
   './',
   './index.html',
