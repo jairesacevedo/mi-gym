@@ -818,3 +818,41 @@ button { font: inherit; border: none; border-radius: var(--radio-sm); cursor: po
 }
 .bloque-item.hecho .bloque-check { background: var(--ok); border-color: var(--ok); color: #fff; }
 .bloque-item.hecho .bloque-txt { color: var(--suave); text-decoration: line-through; }
+
+/* ── Inicio según la guía, descarga, alternativas y balance muscular ── */
+.dash-dia-card.libre { opacity: 0.55; }
+.dash-dia-card.plan { border-style: dashed; border-color: var(--aqua-osc); }
+.dash-dia-card.plan.entrenado, .dash-dia-card.entrenado { border-style: solid; }
+.dash-dia-card.perdido .dash-dia-dot { background: var(--peligro); }
+.dash-hero.dia-libre { background: linear-gradient(135deg, rgba(16,185,129,0.12), var(--card)); border-color: rgba(16,185,129,0.35); }
+.dash-hero.dia-libre .dash-hero-sub { color: var(--ok); }
+.dash-hero.dia-hecho { border-color: var(--ok); }
+.dash-hero.dia-hecho .dash-hero-sub { color: var(--ok); }
+.dash-hero-sec {
+  display: block; width: 100%; margin-top: 8px; background: none; border: 1px solid var(--borde);
+  color: var(--suave); border-radius: 12px; padding: 10px; font: inherit; font-size: 0.85rem; cursor: pointer;
+}
+.aviso-descarga {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; margin: 0 0 14px;
+  background: var(--oro-tenue); border: 1px solid rgba(251,191,36,0.4); border-radius: 14px; font-size: 0.85rem;
+}
+.aviso-descarga.oculto { display: none; }
+.aviso-descarga.activa { background: var(--morado-tenue); border-color: rgba(168,85,247,0.4); }
+.aviso-descarga span { color: var(--suave); }
+.aviso-descarga .chip-ctrl { align-self: flex-start; }
+.btn-ocupada {
+  display: inline-block; margin-top: 6px; background: var(--aqua-tenue); color: var(--aqua-brillante);
+  border: 1px solid rgba(0,188,212,0.35); border-radius: 999px; padding: 5px 10px; font: inherit;
+  font-size: 0.74rem; cursor: pointer; text-align: left;
+}
+.dist-barra { display: flex; height: 12px; border-radius: 999px; overflow: hidden; background: var(--bg-suave); gap: 2px; }
+.dist-seg { height: 100%; background: var(--g-otros); }
+.dist-leyenda { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-size: 0.82rem; color: var(--suave); }
+.dist-item { display: inline-flex; align-items: center; gap: 6px; }
+.dist-item .punto { width: 9px; height: 9px; border-radius: 50%; background: var(--g-otros); display: inline-block; }
+.dist-seg.g-empuje, .dist-item.g-empuje .punto { background: var(--g-empuje); }
+.dist-seg.g-tiron, .dist-item.g-tiron .punto { background: var(--g-tiron); }
+.dist-seg.g-piernas, .dist-item.g-piernas .punto { background: var(--g-piernas); }
+.dist-seg.g-core, .dist-item.g-core .punto { background: var(--g-core); }
+.dist-seg.g-pliometria, .dist-item.g-pliometria .punto { background: var(--g-pliometria); }
+.res-aviso { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--oro-tenue); color: var(--oro); font-size: 0.8rem; }

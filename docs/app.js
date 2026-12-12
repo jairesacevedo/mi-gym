@@ -45,7 +45,8 @@
     notas: false,
     audioDescanso: true,
     vibrarDescanso: true,
-    animaciones: true
+    animaciones: true,
+    descargaDesde: '',   // lunes (yyyy-mm-dd) de la última semana de descarga activada
   };
 
   var piesEjercicio = [];
@@ -103,6 +104,13 @@
   function fmtFechaCorta(iso) {
     try { return new Date(iso).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }); }
     catch (e) { return ''; }
+  }
+
+  // Día calendario LOCAL (yyyy-mm-dd). toISOString() usa UTC y en Colombia corre al día
+  // siguiente las sesiones de después de las 7 p. m.
+  function diaLocal(d) {
+    d = new Date(d);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   }
 
   function fmtDiaMes(d) {
@@ -179,6 +187,7 @@
         if (p.audioDescanso !== undefined) prefs.audioDescanso = !!p.audioDescanso;
         if (p.vibrarDescanso !== undefined) prefs.vibrarDescanso = !!p.vibrarDescanso;
         if (p.animaciones !== undefined) prefs.animaciones = !!p.animaciones;
+        if (p.descargaDesde) prefs.descargaDesde = String(p.descargaDesde);
       }
     } catch (e) {}
   }
@@ -1141,7 +1150,11 @@
       barras += '<rect class="barra' + (it.destacado ? ' act' : '') + '" x="' + Math.round(x) + '" y="' + Math.round(y) +
         '" width="' + Math.round(anchoBarra) + '" height="' + Math.max(2, Math.round(h)) + '"' +
         ' data-detalle="' + esc(it.etq + ': ' + fmtVal(it.valor, unidad)) + '"/>';
-      etiquetas += '<text class="lbl" x="' + Math.round(cx) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(it.etq) + '</text>';
+      // Con muchas barras, etiqueta corta ("19 oct") y una sí / una no, terminando en la última.
+      var etqCorta = String(it.etq).replace(/ de /g, ' ').replace(/\./g, '');
+      if (n <= 5 || (n - 1 - i) % 2 === 0) {
+        etiquetas += '<text class="lbl" x="' + Math.round(cx) + '" y="' + (H - 6) + '" text-anchor="middle">' + esc(etqCorta) + '</text>';
+      }
       if (it.valor > 0 && it.destacado) {
         barras += '<text class="val" x="' + Math.round(cx) + '" y="' + Math.round(y - 4) + '" text-anchor="middle">' + esc(fmtVal(it.valor, '')) + '</text>';
       }
@@ -1243,7 +1256,8 @@
     var h = new Date().getHours();
     var saludoTxt = h < 12 ? '¡Buenos días! ☀️' : (h < 19 ? '¡Buenas tardes! 💪' : '¡Buenas noches! 🌙');
     $('dash-saludo').textContent = saludoTxt;
-    $('dash-fecha-hoy').textContent = fmtFechaCorta(new Date()) + ' · Hoy es un gran día para entrenar';
+    var diaPlan = rutinaDelDia(new Date().getDay());
+    $('dash-fecha-hoy').textContent = fmtFechaCorta(new Date()) + (diaPlan ? ' · Hoy toca ' + diaPlan.nombre.split(' —')[0] : ' · Día de descanso activo');
 
     var racha = rachaSemanas();
     $('dash-racha').textContent = '🔥 ' + racha + (racha === 1 ? ' semana' : ' semanas');
@@ -1254,15 +1268,20 @@
     var diasCont = $('dash-dias-semana');
     diasCont.innerHTML = '';
     var letras = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+    var hoyKey = diaLocal(new Date());
     for (var d = 0; d < 7; d++) {
       var fechaDia = new Date(lun.getTime() + d * 864e5);
-      var isoDia = fechaDia.toISOString().slice(0, 10);
-      var esHoy = fechaDia.toDateString() === new Date().toDateString();
+      var isoDia = diaLocal(fechaDia);
+      var esHoy = isoDia === hoyKey;
       var sesionesDia = hist.filter(function (s) {
-        return new Date(s.payload.fecha).toISOString().slice(0, 10) === isoDia;
+        return diaLocal(s.payload.fecha) === isoDia;
       });
       var entrenado = sesionesDia.length > 0;
-      var cardDia = el('div', 'dash-dia-card' + (esHoy ? ' hoy' : '') + (entrenado ? ' entrenado' : ''));
+      var plan = rutinaDelDia(fechaDia.getDay());
+      var perdido = plan && !entrenado && isoDia < hoyKey;
+      var cardDia = el('div', 'dash-dia-card' + (esHoy ? ' hoy' : '') + (entrenado ? ' entrenado' : '') +
+        (plan ? ' plan' : ' libre') + (perdido ? ' perdido' : ''));
+      cardDia.title = plan ? plan.nombre : 'Descanso';
       cardDia.appendChild(el('span', 'dash-dia-letra', letras[d]));
       cardDia.appendChild(el('span', 'dash-dia-num', String(fechaDia.getDate())));
       cardDia.appendChild(el('span', 'dash-dia-dot'));
@@ -1276,6 +1295,7 @@
     // 2. Tarjeta Hero (Sesión en curso o rutina recomendada para hoy)
     var hero = $('dash-hero-box');
     hero.innerHTML = '';
+    hero.className = 'dash-hero';
     if (sesion) {
       var sub = el('div', 'dash-hero-sub', '⚡ ENTRENAMIENTO EN CURSO');
       var tit = el('div', 'dash-hero-tit', sesion.titulo || 'Sesión activa');
@@ -1287,6 +1307,8 @@
       var btn = el('button', 'dash-hero-btn', 'Continuar entrenamiento ›');
       btn.onclick = abrirSesion;
       hero.appendChild(sub); hero.appendChild(tit); hero.appendChild(desc); hero.appendChild(btn);
+    } else if (heroSegunGuia(hero)) {
+      // pintado por heroSegunGuia
     } else {
       var sugNombre = sesionSugerida();
       var sugRutina = todasLasRutinas().filter(function (r) { return r.nombre === sugNombre; })[0] || todasLasRutinas()[0];
@@ -1298,6 +1320,8 @@
       btn.onclick = function () { iniciarSesion(sugRutina); };
       hero.appendChild(sub); hero.appendChild(tit); hero.appendChild(desc); hero.appendChild(btn);
     }
+
+    pintarAvisoDescarga();
 
     // 3. KPIs interactivos de la semana
     var sem = ultimasSemanas(8);
@@ -1354,6 +1378,119 @@
     actualizarBannerSesionActiva();
   }
 
+  // ── Plan semanal de la guía (día fijo por sesión) ──
+  function rutinaDelDia(diaSemana) {
+    return (CAT.sesiones || []).filter(function (s) { return s.dia === diaSemana && s.ejercicios && s.ejercicios.length; })[0] || null;
+  }
+  function proximaRutina() {
+    for (var i = 1; i <= 7; i++) {
+      var f = new Date(Date.now() + i * 864e5), r = rutinaDelDia(f.getDay());
+      if (r) return { rutina: r, fecha: f, enDias: i };
+    }
+    return null;
+  }
+  function sesionesSemanaActual() {
+    var ini = inicioSemana(new Date()).getTime(), fin = ini + 7 * 864e5;
+    return leerHistorial().filter(function (h) { var t = new Date(h.payload.fecha).getTime(); return t >= ini && t < fin; }).length;
+  }
+
+  // Tarjeta principal del inicio según la guía: lo que toca hoy, lo hecho, o descanso.
+  // Devuelve false si el catálogo no tiene días asignados (usa la rotación de antes).
+  function heroSegunGuia(hero) {
+    var conDia = (CAT.sesiones || []).some(function (s) { return s.dia != null; });
+    if (!conDia) return false;
+    var hoy = rutinaDelDia(new Date().getDay());
+    var hoyKey = diaLocal(new Date());
+    var hechaHoy = leerHistorial().filter(function (h) { return diaLocal(h.payload.fecha) === hoyKey; })[0];
+    var prox = proximaRutina();
+    var proxTxt = prox ? prox.rutina.nombre + ' el ' + NOMBRE_DIA[prox.fecha.getDay()] : '';
+    var nSem = sesionesSemanaActual();
+
+    function pinta(sub, tit, desc, btnTxt, accion, secundario) {
+      hero.appendChild(el('div', 'dash-hero-sub', sub));
+      hero.appendChild(el('div', 'dash-hero-tit', tit));
+      hero.appendChild(el('div', 'dash-hero-desc', desc));
+      if (btnTxt) { var b = el('button', 'dash-hero-btn', btnTxt); b.onclick = accion; hero.appendChild(b); }
+      if (secundario) {
+        var s = el('button', 'dash-hero-sec', secundario.txt); s.onclick = secundario.accion; hero.appendChild(s);
+      }
+    }
+    var irRutinas = { txt: 'Entrenar otra rutina', accion: function () { irATab('rutinas'); } };
+
+    if (hechaHoy) {
+      hero.classList.add('dia-hecho');
+      pinta('✅ SESIÓN DE HOY HECHA', hechaHoy.payload.titulo || 'Entreno completado',
+        'Buen trabajo. ' + (proxTxt ? 'Próxima: ' + proxTxt + '.' : ''), null, null, null);
+    } else if (hoy) {
+      pinta('🎯 HOY TOCA · ' + NOMBRE_DIA[new Date().getDay()].toUpperCase(), hoy.nombre,
+        (hoy.enfoque || hoy.ejercicios.length + ' ejercicios') + (nSem >= 4 ? ' · ya llevas ' + nSem + ' sesiones esta semana' : ''),
+        'Empezar ' + hoy.nombre + ' ›', function () { iniciarSesion(hoy); }, irRutinas);
+    } else {
+      hero.classList.add('dia-libre');
+      pinta('🌿 DESCANSO ACTIVO', 'Hoy toca recuperar',
+        'Caminata al aire libre, sin gimnasio.' + (proxTxt ? ' Próxima sesión: ' + proxTxt + '.' : ''),
+        null, null, { txt: 'Entrenar de todos modos', accion: function () { irATab('rutinas'); } });
+    }
+    return true;
+  }
+
+  // ── Semana de descarga (guía: cada 5–6 semanas, −40% del peso durante 1 semana) ──
+  function semanasDesdeDescarga() {
+    var lunHoy = inicioSemana(new Date()).getTime();
+    var racha = rachaSemanas();
+    if (prefs.descargaDesde) {
+      var d = new Date(prefs.descargaDesde + 'T00:00:00').getTime();
+      var semanas = Math.floor((lunHoy - d) / (7 * 864e5));
+      if (semanas < 0) return 0;
+      return Math.min(racha, Math.max(0, semanas));
+    }
+    return racha;
+  }
+  function enDescarga() {
+    return !!prefs.descargaDesde && prefs.descargaDesde === diaLocal(inicioSemana(new Date()));
+  }
+  function pintarAvisoDescarga() {
+    var cont = $('dash-aviso-descarga');
+    if (!cont) return;
+    cont.innerHTML = '';
+    cont.className = 'aviso-descarga oculto';
+    var lunesActual = diaLocal(inicioSemana(new Date()));
+    if (prefs.descargaDesde && prefs.descargaDesde > lunesActual) {
+      cont.className = 'aviso-descarga activa';
+      cont.appendChild(el('strong', null, '🪫 Descarga programada para la próxima semana'));
+      cont.appendChild(el('span', null, 'Desde el lunes la app te sugerirá ~60% de tu peso habitual.'));
+      var cancelarP = el('button', 'chip-ctrl', 'Cancelar');
+      cancelarP.onclick = function () { prefs.descargaDesde = ''; guardarPrefs(); pintarDashboard(); };
+      cont.appendChild(cancelarP);
+      return;
+    }
+    if (enDescarga()) {
+      cont.className = 'aviso-descarga activa';
+      cont.appendChild(el('strong', null, '🪫 Semana de descarga activa'));
+      cont.appendChild(el('span', null, 'Usa ~60% de tu peso habitual. La app te sugiere el peso en cada ejercicio.'));
+      var cancelar = el('button', 'chip-ctrl', 'Cancelar');
+      cancelar.onclick = function () { prefs.descargaDesde = ''; guardarPrefs(); pintarDashboard(); };
+      cont.appendChild(cancelar);
+      return;
+    }
+    var n = semanasDesdeDescarga();
+    if (n < 5) return;
+    cont.className = 'aviso-descarga';
+    cont.appendChild(el('strong', null, '🔋 Llevas ' + n + ' semanas seguidas entrenando'));
+    cont.appendChild(el('span', null, (CAT.reglas && CAT.reglas.descarga) || 'Toca semana de descarga: −40% del peso.'));
+    // Sábado o domingo: la descarga se programa para la semana que empieza el lunes.
+    var finDeSemana = [0, 6].indexOf(new Date().getDay()) >= 0;
+    var activar = el('button', 'chip-ctrl on', finDeSemana ? 'Programar para la próxima semana' : 'Activar esta semana');
+    activar.onclick = function () {
+      var lunes = inicioSemana(new Date());
+      if (finDeSemana) lunes = new Date(lunes.getTime() + 7 * 864e5);
+      prefs.descargaDesde = diaLocal(lunes);
+      guardarPrefs(); pintarDashboard();
+      aviso(finDeSemana ? 'Descarga programada desde el lunes: −40% del peso.' : 'Semana de descarga activada: −40% del peso.');
+    };
+    cont.appendChild(activar);
+  }
+
   function sesionSugerida() {
     var conPlan = todasLasRutinas().filter(function (s) { return s.ejercicios && s.ejercicios.length; });
     if (!conPlan.length) return null;
@@ -1406,12 +1543,13 @@
       nombre: e.nombre, grupo: e.grupo, tipo: e.tipo || 'peso_reps', reps: e.reps || '', img: e.img || '',
       guia: (e.series || '') + ' × ' + (e.reps || '') + ' · descanso ' + fmtTiempo(e.descanso || 90),
       descanso: e.descanso || 90, nuevo: !!e.nuevo, nota: '', series: [],
-      equipo: e.equipo || '', alt: e.alt || '', tip: e.tip || '',
+      equipo: e.equipo || '', alt: e.alt || '', tip: e.tip || '', altEj: e.altEj || '',
     };
     // Rutinas viejas o ejercicios añadidos a mano: completa el equipo desde el catálogo.
     if (!ej.equipo) {
       var base = buscarEnCatalogo(e.nombre) || {};
       ej.equipo = base.equipo || ''; ej.alt = ej.alt || base.alt || ''; ej.tip = ej.tip || base.tip || '';
+      ej.altEj = ej.altEj || base.altEj || '';
     }
     var n = e.series || 1;
     for (var i = 0; i < n; i++) ej.series.push(nuevaSerie());
@@ -1504,7 +1642,13 @@
     tit.appendChild(el('h3', null, ej.nombre));
     tit.appendChild(el('span', 'guia', ej.guia));
     if (ej.equipo) tit.appendChild(el('span', 'equipo', '📍 ' + ej.equipo));
-    if (ej.alt) tit.appendChild(el('span', 'equipo alt', 'Alternativa: ' + ej.alt));
+    if (ej.alt && !ej.altEj) tit.appendChild(el('span', 'equipo alt', 'Alternativa: ' + ej.alt));
+    if (ej.altEj) {
+      var cambiar = el('button', 'btn-ocupada', ej.esAlternativa ? '↩ Volver a ' + ej.altEj : '🔁 Ocupada: usar ' + (ej.alt || ej.altEj));
+      cambiar.type = 'button';
+      cambiar.addEventListener('click', function () { cambiarPorAlternativa(idx); });
+      tit.appendChild(cambiar);
+    }
     cab.appendChild(tit);
     var lado = el('div', 'ej-lado');
     lado.appendChild(el('span', 'chip' + (ej.nuevo ? ' nuevo' : ''), ej.nuevo ? 'nuevo' : ej.grupo));
@@ -1606,6 +1750,26 @@
     guardarBorrador();
     pintarEjercicios();
     aviso('Copiado de la sesión anterior. Ajusta lo que cambie.');
+  }
+
+  // Cambia el ejercicio por su alternativa (máquina ocupada) sin perder el orden de la
+  // sesión. La alternativa lleva su propio historial porque el peso cambia entre máquinas.
+  function cambiarPorAlternativa(idx) {
+    var ej = sesion.ejercicios[idx];
+    if (!ej || !ej.altEj) return;
+    if (tieneDatos(ej) && !confirm('“' + ej.nombre + '” ya tiene series con datos. ¿Cambiarlo igual?')) return;
+    var destino = buscarEnCatalogo(ej.altEj) || { nombre: ej.altEj, grupo: ej.grupo, tipo: ej.tipo, reps: ej.reps, descanso: ej.descanso };
+    var nuevo = clonarEjercicio({
+      nombre: destino.nombre, grupo: destino.grupo || ej.grupo, tipo: destino.tipo || ej.tipo,
+      series: ej.series.length, reps: destino.reps || ej.reps, descanso: destino.descanso || ej.descanso,
+      equipo: destino.equipo || ej.alt, tip: destino.tip || '',
+      alt: ej.equipo, altEj: ej.nombre,
+    });
+    nuevo.esAlternativa = !ej.esAlternativa;
+    sesion.ejercicios[idx] = nuevo;
+    guardarBorrador();
+    pintarEjercicios();
+    aviso('Cambiado a ' + nuevo.nombre + '.');
   }
 
   function quitarEjercicio(idx) {
@@ -1756,6 +1920,7 @@
     if (ej.tipo !== 'peso_reps' || !stats.ultima) return null;
     var t = stats.ultima.top, peso = num(t.peso) || 0, reps = num(t.reps) || 0;
     if (peso <= 0) return null;
+    if (enDescarga()) return 'Descarga: ' + redondear(Math.round(peso * 0.6 / 1.25) * 1.25) + ' kg (−40%)';
     var nums = String(ej.reps || '').match(/\d+/g);
     var tope = nums ? +nums[nums.length - 1] : null;
     if (tope && reps >= tope) return 'Hoy: sube a ' + (peso + INC_KG) + ' kg';
