@@ -856,3 +856,41 @@ button { font: inherit; border: none; border-radius: var(--radio-sm); cursor: po
 .dist-seg.g-core, .dist-item.g-core .punto { background: var(--g-core); }
 .dist-seg.g-pliometria, .dist-item.g-pliometria .punto { background: var(--g-pliometria); }
 .res-aviso { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--oro-tenue); color: var(--oro); font-size: 0.8rem; }
+
+/* ── Sesión cómoda: plegado, modo enfocado, minutos ── */
+.fuera-foco { display: none !important; }
+.ejercicio.plegado > *:not(.ejercicio-cab):not(.resumen-plegado) { display: none; }
+.ejercicio:not(.plegado) .resumen-plegado { display: none; }
+.ejercicio.completo { border-color: rgba(16,185,129,0.45); }
+.ejercicio.plegado { opacity: 0.85; padding-bottom: 12px; }
+.ejercicio-cab.tocable { cursor: pointer; }
+.resumen-plegado { color: var(--ok); font-size: 0.82rem; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.bloque-rutina.plegado .bloque-item { display: none; }
+.bloque-rutina.completo .bloque-cab { cursor: pointer; }
+.bloque-cab { gap: 10px; }
+.bloque-cab strong { flex: 1; }
+.bloque-min { display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--suave); }
+.bloque-min input {
+  width: 48px; padding: 4px 6px; border-radius: 8px; border: 1px solid var(--borde);
+  background: var(--bg-suave); color: var(--texto); font: inherit; font-size: 0.85rem; text-align: center;
+}
+.barra-foco {
+  position: sticky; top: 64px; z-index: 5; display: flex; align-items: center; gap: 10px;
+  background: var(--bg-suave); border: 1px solid var(--borde); border-radius: 14px; padding: 8px 10px; margin-bottom: 12px;
+}
+.foco-nav {
+  width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--borde); background: var(--card);
+  color: var(--texto); font-size: 1.4rem; cursor: pointer;
+}
+.foco-nav:disabled { opacity: 0.35; }
+.foco-centro { flex: 1; text-align: center; }
+.foco-txt { font-size: 0.8rem; color: var(--suave); margin-bottom: 6px; }
+.foco-puntos { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+.foco-punto { width: 10px; height: 10px; padding: 0; border-radius: 50%; border: 0; background: var(--borde); cursor: pointer; }
+.foco-punto.ok { background: var(--ok); }
+.foco-punto.act { background: var(--aqua-brillante); transform: scale(1.3); }
+.btn-copiar {
+  background: none; border: 1px solid var(--borde-tenue); color: var(--suave); border-radius: 12px;
+  padding: 0 14px; font: inherit; font-size: 0.82rem; cursor: pointer;
+}
+.ejercicio.plegado .equipo, .ejercicio.plegado .btn-ocupada, .ejercicio.plegado .guia { display: none; }

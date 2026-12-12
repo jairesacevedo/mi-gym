@@ -46,7 +46,8 @@
     audioDescanso: true,
     vibrarDescanso: true,
     animaciones: true,
-    descargaDesde: '',   // lunes (yyyy-mm-dd) de la última semana de descarga activada
+    descargaDesde: '',
+    enfocado: false,     // modo enfocado: un ejercicio a la vez   // lunes (yyyy-mm-dd) de la última semana de descarga activada
   };
 
   var piesEjercicio = [];
@@ -188,6 +189,7 @@
         if (p.vibrarDescanso !== undefined) prefs.vibrarDescanso = !!p.vibrarDescanso;
         if (p.animaciones !== undefined) prefs.animaciones = !!p.animaciones;
         if (p.descargaDesde) prefs.descargaDesde = String(p.descargaDesde);
+        prefs.enfocado = !!p.enfocado;
       }
     } catch (e) {}
   }
@@ -450,6 +452,7 @@
     cont.innerHTML = '';
 
     lista.forEach(function (r, rIdx) {
+      if (r.id === 'libre') return; // ya está el botón "+ Libre" arriba
       var card = el('div', 'rutina-card');
       var cab = el('div', 'rutina-cab');
       var tit = el('span', 'rutina-tit', r.nombre);
@@ -476,7 +479,8 @@
       btnIniciar.addEventListener('click', function () { iniciarSesion(r); });
       acciones.appendChild(btnIniciar);
 
-      var btnEditar = el('button', 'secundario', r.esCustom ? 'Editar' : 'Duplicar');
+      var btnEditar = el('button', r.esCustom ? 'secundario' : 'btn-copiar', r.esCustom ? 'Editar' : '⧉ Copiar');
+      if (!r.esCustom) btnEditar.title = 'Hacer una copia para personalizarla';
       btnEditar.addEventListener('click', function () {
         if (r.esCustom) abrirEditorRutina(r);
         else clonarYEditarRutina(r);
@@ -1541,6 +1545,8 @@
         calentamiento: (plantilla.calentamiento || []).map(function (t) { return { txt: t, hecho: false }; }),
         enfriamiento: (plantilla.enfriamiento || []).map(function (t) { return { txt: t, hecho: false }; }),
       },
+      bloquesMin: { calentamiento: plantilla.minCalentamiento || 7, enfriamiento: plantilla.minEnfriamiento || 10 },
+      foco: 0,
     };
     guardarBorrador();
     abrirSesion();
@@ -1603,24 +1609,110 @@
     var cont = $('lista-ejercicios');
     cont.innerHTML = '';
     piesEjercicio = [];
-    var bl = sesion.bloques || {};
-    if (bl.calentamiento && bl.calentamiento.length) cont.appendChild(tarjetaBloque('Calentamiento', '🔥', bl.calentamiento));
-    sesion.ejercicios.forEach(function (ej, idx) { cont.appendChild(tarjetaEjercicio(ej, idx)); });
-    if (bl.enfriamiento && bl.enfriamiento.length) cont.appendChild(tarjetaBloque('Movilidad y equilibrio', '🧘', bl.enfriamiento));
+    var items = itemsSesion();
+    if (sesion.foco == null || sesion.foco >= items.length) sesion.foco = Math.max(0, primerPendiente(items, -1));
+    if (prefs.enfocado && items.length) cont.appendChild(barraFoco(items));
+    items.forEach(function (it, i) {
+      var card = it.tipo === 'bloque'
+        ? tarjetaBloque(it.k === 'calentamiento' ? 'Calentamiento' : 'Movilidad y equilibrio', it.k === 'calentamiento' ? '🔥' : '🧘', sesion.bloques[it.k], it.k)
+        : tarjetaEjercicio(sesion.ejercicios[it.idx], it.idx);
+      card.setAttribute('data-item', i);
+      if (prefs.enfocado && i !== sesion.foco) card.classList.add('fuera-foco');
+      cont.appendChild(card);
+    });
+    $('chip-enfocado').classList.toggle('on', prefs.enfocado);
     actualizarStatsSesion();
   }
 
+  // Orden de la sesión: calentamiento, ejercicios, movilidad y equilibrio.
+  function itemsSesion() {
+    var bl = sesion.bloques || {}, items = [];
+    if (bl.calentamiento && bl.calentamiento.length) items.push({ tipo: 'bloque', k: 'calentamiento' });
+    sesion.ejercicios.forEach(function (ej, idx) { items.push({ tipo: 'ej', idx: idx }); });
+    if (bl.enfriamiento && bl.enfriamiento.length) items.push({ tipo: 'bloque', k: 'enfriamiento' });
+    return items;
+  }
+  function itemCompleto(it) {
+    if (it.tipo === 'bloque') return (sesion.bloques[it.k] || []).every(function (x) { return x.hecho; });
+    var ej = sesion.ejercicios[it.idx];
+    return ej.series.length > 0 && ej.series.every(function (s) { return s.hecha; });
+  }
+  function primerPendiente(items, desde) {
+    for (var i = desde + 1; i < items.length; i++) if (!itemCompleto(items[i])) return i;
+    for (var j = 0; j <= desde && j < items.length; j++) if (!itemCompleto(items[j])) return j;
+    return -1;
+  }
+
+  // Tras completar un ejercicio o bloque: se pliega y pasa al siguiente pendiente.
+  function avanzarDesde(itemIdx) {
+    var items = itemsSesion();
+    var sig = primerPendiente(items, itemIdx);
+    if (prefs.enfocado && sig >= 0) sesion.foco = sig;
+    guardarBorrador();
+    pintarEjercicios();
+    if (sig < 0) { aviso('¡Todo hecho! Guarda la sesión cuando quieras.'); return; }
+    var nodo = document.querySelector('#lista-ejercicios [data-item="' + sig + '"]');
+    if (nodo && nodo.scrollIntoView) {
+      try { nodo.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { nodo.scrollIntoView(); }
+    }
+  }
+
+  function barraFoco(items) {
+    var barra = el('div', 'barra-foco');
+    var ant = el('button', 'foco-nav', '‹');
+    ant.setAttribute('aria-label', 'Anterior');
+    ant.disabled = sesion.foco <= 0;
+    ant.onclick = function () { sesion.foco--; guardarBorrador(); pintarEjercicios(); };
+    var sig = el('button', 'foco-nav', '›');
+    sig.setAttribute('aria-label', 'Siguiente');
+    sig.disabled = sesion.foco >= items.length - 1;
+    sig.onclick = function () { sesion.foco++; guardarBorrador(); pintarEjercicios(); };
+    var puntos = el('div', 'foco-puntos');
+    items.forEach(function (it, i) {
+      var p = el('button', 'foco-punto' + (i === sesion.foco ? ' act' : '') + (itemCompleto(it) ? ' ok' : ''));
+      p.setAttribute('aria-label', 'Ir al paso ' + (i + 1));
+      p.onclick = function () { sesion.foco = i; guardarBorrador(); pintarEjercicios(); };
+      puntos.appendChild(p);
+    });
+    var txt = el('div', 'foco-txt', 'Paso ' + (sesion.foco + 1) + ' de ' + items.length);
+    var centro = el('div', 'foco-centro');
+    centro.appendChild(txt); centro.appendChild(puntos);
+    barra.appendChild(ant); barra.appendChild(centro); barra.appendChild(sig);
+    return barra;
+  }
+
   // Lista marcable para el calentamiento y el cierre (movilidad + equilibrio) de la guía.
-  function tarjetaBloque(titulo, icono, items) {
+  function tarjetaBloque(titulo, icono, items, k) {
     var caja = el('div', 'bloque-rutina');
+    sesion.expandidos = sesion.expandidos || {};
+    var completoAlPintar = items.every(function (it) { return it.hecho; });
+    if (completoAlPintar && !sesion.expandidos[k] && !prefs.enfocado) caja.classList.add('plegado');
     var cab = el('div', 'bloque-cab');
     cab.appendChild(el('strong', null, icono + ' ' + titulo));
     var cuenta = el('span', 'bloque-cuenta');
     cab.appendChild(cuenta);
+    cab.addEventListener('click', function () {
+      if (!caja.classList.contains('completo')) return;
+      sesion.expandidos[k] = caja.classList.contains('plegado');
+      caja.classList.toggle('plegado');
+    });
     caja.appendChild(cab);
+
+    // Minutos dedicados (la guía pide registrarlos para el informe).
+    sesion.bloquesMin = sesion.bloquesMin || {};
+    var filaMin = el('label', 'bloque-min');
+    filaMin.appendChild(el('span', null, 'Minutos'));
+    var inMin = el('input');
+    inMin.type = 'number'; inMin.inputMode = 'numeric'; inMin.min = '0';
+    inMin.value = sesion.bloquesMin[k] != null ? sesion.bloquesMin[k] : '';
+    inMin.addEventListener('input', function () { sesion.bloquesMin[k] = num(inMin.value); guardarBorrador(); });
+    inMin.addEventListener('click', function (e) { e.stopPropagation(); });
+    filaMin.appendChild(inMin);
+    cab.appendChild(filaMin);
+
     function contar() {
       var n = items.filter(function (it) { return it.hecho; }).length;
-      cuenta.textContent = n + '/' + items.length;
+      cuenta.textContent = n + '/' + items.length + (n === items.length ? ' ✓' : '');
       caja.classList.toggle('completo', n === items.length);
     }
     items.forEach(function (it) {
@@ -1634,6 +1726,11 @@
         fila.firstChild.textContent = it.hecho ? '✓' : '○';
         contar();
         guardarBorrador();
+        if (items.every(function (x) { return x.hecho; })) {
+          sesion.expandidos[k] = false;
+          var pos = Number(caja.getAttribute('data-item'));
+          setTimeout(function () { avanzarDesde(pos); }, 350);
+        }
       });
       caja.appendChild(fila);
     });
@@ -1643,6 +1740,9 @@
 
   function tarjetaEjercicio(ej, idx) {
     var caja = el('div', 'ejercicio');
+    var completo = ej.series.length > 0 && ej.series.every(function (s) { return s.hecha; });
+    if (completo && ej.plegado !== false && !prefs.enfocado) caja.classList.add('plegado');
+    if (completo) caja.classList.add('completo');
 
     var cab = el('div', 'ejercicio-cab');
     cab.appendChild(ilustracion(ej));
@@ -1652,7 +1752,8 @@
     if (ej.equipo) tit.appendChild(el('span', 'equipo', '📍 ' + ej.equipo));
     if (ej.alt && !ej.altEj) tit.appendChild(el('span', 'equipo alt', 'Alternativa: ' + ej.alt));
     if (ej.altEj) {
-      var cambiar = el('button', 'btn-ocupada', ej.esAlternativa ? '↩ Volver a ' + ej.altEj : '🔁 Ocupada: usar ' + (ej.alt || ej.altEj));
+      var cambiar = el('button', 'btn-ocupada', ej.esAlternativa ? '↩ Volver a la original' : '🔁 Ocupada · usar alternativa');
+      cambiar.title = ej.esAlternativa ? ej.altEj : (ej.alt || ej.altEj);
       cambiar.type = 'button';
       cambiar.addEventListener('click', function () { cambiarPorAlternativa(idx); });
       tit.appendChild(cambiar);
@@ -1667,6 +1768,22 @@
     lado.appendChild(quitar);
     cab.appendChild(lado);
     caja.appendChild(cab);
+
+    // Resumen que se ve cuando el ejercicio está plegado; tocar la cabecera lo abre o pliega.
+    if (completo) {
+      var res = el('div', 'resumen-plegado', '✓ ' + ej.series.map(function (s) {
+        var p = num(s.peso), r = num(s.reps), sg = num(s.segundos);
+        return sg ? sg + ' s' : (p ? p + '×' + (r || 0) : (r ? r + ' reps' : '—'));
+      }).join(' · '));
+      caja.appendChild(res);
+      cab.classList.add('tocable');
+      cab.addEventListener('click', function (e) {
+        if (e.target.closest('button') || e.target.closest('.ilus, .ej-ilus, svg, img')) return;
+        ej.plegado = !caja.classList.contains('plegado');
+        caja.classList.toggle('plegado');
+        guardarBorrador();
+      });
+    }
 
     var stats = statsEjercicio(ej.nombre);
     var prev = sesionPreviaDe(ej.nombre, sesion.sesion_id);
@@ -1872,6 +1989,12 @@
       revisar();
       actualizarStatsSesion();
       if (serie.hecha) iniciarDescanso(ej.descanso, ej.nombre);
+      if (serie.hecha && ej.series.every(function (s) { return s.hecha; })) {
+        ej.plegado = true;
+        var tarjeta = check.closest('[data-item]');
+        var pos = tarjeta ? Number(tarjeta.getAttribute('data-item')) : -1;
+        setTimeout(function () { avanzarDesde(pos); }, 450);
+      }
     });
     fila.appendChild(check);
 
@@ -2092,6 +2215,9 @@
 
     var tiles = $('detalle-tiles'); tiles.innerHTML = '';
     tiles.appendChild(tile('Duración', (p.durMin || 0) + '', 'minutos'));
+    var blq = p.bloques || {};
+    var minExtra = ((blq.calentamiento && blq.calentamiento.minutos) || 0) + ((blq.enfriamiento && blq.enfriamiento.minutos) || 0);
+    if (minExtra) tiles.appendChild(tile('Calent. + movilidad', minExtra + '', 'minutos'));
     tiles.appendChild(tile('Ejercicios', String(ejs.length), ''));
     tiles.appendChild(tile('Series', String(p.sets.length), reps + ' reps'));
     tiles.appendChild(tile('Volumen', miles(vol), 'kg'));
@@ -2150,6 +2276,7 @@
       nombre: p.titulo || 'Sesión',
       calentamiento: original.calentamiento || [],
       enfriamiento: original.enfriamiento || [],
+      minCalentamiento: original.minCalentamiento, minEnfriamiento: original.minEnfriamiento,
       ejercicios: agruparPorEjercicio(p.sets).map(function (g) {
         var base = buscarEnCatalogo(g.ej) || {};
         return {
@@ -2467,7 +2594,11 @@
     var bl = (sesion && sesion.bloques) || {}, out = {};
     ['calentamiento', 'enfriamiento'].forEach(function (k) {
       var items = bl[k] || [];
-      if (items.length) out[k] = { hechos: items.filter(function (i) { return i.hecho; }).length, total: items.length };
+      if (items.length) {
+        var hechos = items.filter(function (i) { return i.hecho; }).length;
+        var min = sesion.bloquesMin ? num(sesion.bloquesMin[k]) : null;
+        out[k] = { hechos: hechos, total: items.length, minutos: hechos > 0 && min ? min : 0 };
+      }
     });
     return out;
   }
@@ -2716,6 +2847,15 @@
     $('selector-cerrar').addEventListener('click', cerrarSelector);
     $('btn-pendientes').addEventListener('click', sincronizar);
 
+    $('chip-enfocado').addEventListener('click', function () {
+      prefs.enfocado = !prefs.enfocado;
+      guardarPrefs();
+      if (sesion) {
+        if (prefs.enfocado) sesion.foco = Math.max(0, primerPendiente(itemsSesion(), -1));
+        pintarEjercicios();
+        try { window.scrollTo(0, 0); } catch (e) {}
+      }
+    });
     $('chip-rpe').addEventListener('click', function () {
       prefs.rpe = !prefs.rpe; guardarPrefs();
       $('chip-rpe').classList.toggle('on', prefs.rpe);

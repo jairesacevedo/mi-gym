@@ -21,6 +21,7 @@
 //   dia            0=domingo … 6=sábado (la app sugiere la sesión del día)
 //   calentamiento  lista de pasos (se marcan en la sesión)
 //   enfriamiento   movilidad + equilibrio al final (se marcan en la sesión)
+//   minCalentamiento / minEnfriamiento   minutos que propone la guía (editables al entrenar)
 
 window.MIGYM_CATALOGO = {
   // Reglas de la guía. La app ya aplica la sobrecarga (+2.5 kg al tocar el tope del rango).
@@ -35,6 +36,7 @@ window.MIGYM_CATALOGO = {
   sesiones: [
     {
       id: 'upper_a',
+      minCalentamiento: 7, minEnfriamiento: 10,
       nombre: 'Upper A — empuje',
       dia: 1, // lunes
       enfoque: 'Pecho, hombro, tríceps + core · ≈65 min',
@@ -76,6 +78,7 @@ window.MIGYM_CATALOGO = {
     },
     {
       id: 'lower_a',
+      minCalentamiento: 7, minEnfriamiento: 10,
       nombre: 'Lower A — cuádriceps',
       dia: 2, // martes
       enfoque: 'Pierna frontal, gemelos + core · ≈65 min',
@@ -109,6 +112,7 @@ window.MIGYM_CATALOGO = {
     },
     {
       id: 'upper_b',
+      minCalentamiento: 7, minEnfriamiento: 10,
       nombre: 'Upper B — tirón',
       dia: 4, // jueves
       enfoque: 'Espalda, bíceps + core · ≈65 min',
@@ -149,6 +153,7 @@ window.MIGYM_CATALOGO = {
     },
     {
       id: 'lower_b',
+      minCalentamiento: 7, minEnfriamiento: 10,
       nombre: 'Lower B — cadena posterior',
       dia: 5, // viernes
       enfoque: 'Isquios, glúteos, gemelos + core · ≈65 min',
