@@ -23,6 +23,10 @@
   var HIST_MAX = 400;
   var SECRETO_KEY = 'migym_secreto_v1';
   var RECUPERADO_KEY = 'migym_historial_recuperado_v1';
+  var SYNC_BASE_KEY = 'migym_sync_base_v1';       // último estado acordado con la Sheet
+  var SYNC_PEND_KEY = 'migym_sync_pendientes_v1'; // cambios locales aún sin confirmar
+  var SYNC_EDIT_KEY = 'migym_sync_editado_v1';    // hora del último cambio local
+  var BORRADAS_KEY = 'migym_hist_borradas_v1';    // sesiones borradas (para no revivirlas)
 
   // ── 1. Estado y configuración global ───────────────────────────────────────
   var sesion = null;
@@ -177,7 +181,8 @@
     histCache = h; ascCache = null;
     localStorage.setItem(HIST_KEY, JSON.stringify(h));
   }
-  function guardarBorrador() { if (sesion) localStorage.setItem(BORRADOR_KEY, JSON.stringify(sesion)); }
+  function guardarBorrador() { if (sesion) { localStorage.setItem(BORRADOR_KEY, JSON.stringify(sesion)); programarSync(); } }
+  function quitarBorrador() { localStorage.removeItem(BORRADOR_KEY); programarSync(); }
 
   function leerPrefs() {
     try {
@@ -193,7 +198,7 @@
       }
     } catch (e) {}
   }
-  function guardarPrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); }
+  function guardarPrefs() { localStorage.setItem(PREFS_KEY, JSON.stringify(prefs)); programarSync(); }
 
   function obtenerSecreto() { return CFG.APP_SECRETO || localStorage.getItem(SECRETO_KEY) || ''; }
   function secretoParaSubir() {
@@ -325,6 +330,7 @@
 
   function guardarPesos(arr) {
     localStorage.setItem(PESOS_KEY, JSON.stringify(arr));
+    programarSync();
   }
 
   function registrarPeso(val, fecha, nota) {
@@ -438,6 +444,7 @@
 
   function guardarRutinasCustom(arr) {
     localStorage.setItem(RUTINAS_KEY, JSON.stringify(arr));
+    programarSync();
   }
 
   function todasLasRutinas() {
@@ -2263,8 +2270,9 @@
 
     $('btn-det-repetir').onclick = function () { repetirSesion(p); };
     $('btn-det-borrar').onclick = function () {
-      if (!confirm('¿Borrar esta sesión del historial del celular? No afecta lo ya guardado en el Sheet.')) return;
+      if (!confirm('¿Borrar esta sesión del historial de la app (también en tu otro iPhone)? No afecta lo ya guardado en el Sheet.')) return;
       var h2 = leerHistorial(); h2.splice(i, 1); escribirHistorial(h2);
+      marcarBorrada(p.sesion_id);
       irATab('historial');
     };
   }
@@ -2543,7 +2551,7 @@
     hist.unshift({ payload: payload, subida: false, guardadaEn: Date.now() });
     escribirHistorial(hist.slice(0, HIST_MAX));
 
-    localStorage.removeItem(BORRADOR_KEY);
+    quitarBorrador();
     clearInterval(cronoSesionInt);
     detenerDescanso();
     ocultar('descanso');
@@ -2627,6 +2635,7 @@
           marcarSubidas(cola);
           marcarEstado('ok');
           if (!localStorage.getItem(RECUPERADO_KEY)) setTimeout(function () { recuperarHistorial(false); }, 1500);
+          setTimeout(function () { sincronizarDatos(false); }, 2500);
           aviso('Subido: ' + (res.sesiones || cola.length) + ' sesión(es) a Google Sheets.');
         } else {
           marcarEstado('error');
@@ -2688,7 +2697,7 @@
   }
 
   function unirHistorial(sesiones) {
-    var hist = leerHistorial(), ids = {}, nuevas = 0;
+    var hist = leerHistorial(), ids = leerBorradas(), nuevas = 0;
     hist.forEach(function (h) { ids[h.payload.sesion_id] = true; });
     sesiones.forEach(function (p) {
       if (!p || !p.sesion_id || ids[p.sesion_id] || !p.sets || !p.sets.length) return;
@@ -2700,6 +2709,210 @@
     hist.sort(function (a, b) { return new Date(b.payload.fecha) - new Date(a.payload.fecha); });
     escribirHistorial(hist.slice(0, HIST_MAX));
     return nuevas;
+  }
+
+  // ── 16b. Sincronización entre dispositivos (dos iPhone) ─────────────────────
+  // Lleva a la Sheet (pestaña AppSync) el peso corporal, las rutinas propias, los
+  // ajustes, el entreno en curso y las sesiones borradas, y trae lo del otro teléfono.
+  // Cada dato viaja por separado con la hora en que cambió: gana el más reciente.
+  // Para saber qué cambió aquí, se compara con el último estado acordado (la "base").
+  var syncTimer = null, syncEnCurso = false, syncOtraVez = false, syncNoDisponible = false;
+  var syncUltimaVez = 0;
+
+  function leerJSON(k, def) { try { var v = JSON.parse(localStorage.getItem(k)); return v == null ? def : v; } catch (e) { return def; } }
+  function leerBorradas() { return leerJSON(BORRADAS_KEY, {}); }
+  function marcarBorrada(id) {
+    if (!id) return;
+    var b = leerBorradas(); b[id] = Date.now();
+    localStorage.setItem(BORRADAS_KEY, JSON.stringify(b));
+    programarSync();
+  }
+
+  function programarSync() {
+    try { localStorage.setItem(SYNC_EDIT_KEY, String(Date.now())); } catch (e) {}
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () { sincronizarDatos(false); }, 6000);
+  }
+
+  // Foto del estado local: { 'coleccion|clave': 'valor JSON' }.
+  function estadoLocal() {
+    var e = {};
+    leerPesos().forEach(function (p) { if (p && p.id) e['pesos|' + p.id] = JSON.stringify(p); });
+    leerRutinasCustom().forEach(function (r) { if (r && r.id) e['rutinas|' + r.id] = JSON.stringify(r); });
+    e['valores|prefs'] = JSON.stringify(prefs);
+    e['valores|borrador'] = localStorage.getItem(BORRADOR_KEY) || 'null';
+    Object.keys(leerBorradas()).forEach(function (id) { e['histBorradas|' + id] = 'true'; });
+    return e;
+  }
+
+  // Lo que cambió aquí desde la base, con la hora del cambio.
+  function cambiosLocales(local) {
+    var baseDoc = leerJSON(SYNC_BASE_KEY, null);
+    var base = baseDoc ? baseDoc.entradas : {};
+    var pend = leerJSON(SYNC_PEND_KEY, {});
+    var editado = Number(localStorage.getItem(SYNC_EDIT_KEY)) || Date.now();
+    var cambios = [], nuevosPend = {};
+    function anotar(id, v, borrado) {
+      var p = pend[id];
+      // Primera vez en este teléfono: lo de la Sheet gana (hora 0); lo que solo está aquí se sube.
+      var m = p && p.v === v && !!p.b === borrado ? p.p : null;
+      // Un entreno en curso aquí no lo cierra la Sheet en la primera sincronización.
+      if (m == null) m = (baseDoc || (id === 'valores|borrador' && v !== 'null')) ? editado : 0;
+      nuevosPend[id] = { v: v, b: borrado, p: m };
+      var i = id.indexOf('|');
+      cambios.push({ c: id.slice(0, i), k: id.slice(i + 1), v: borrado ? null : v, m: m, b: borrado ? 1 : 0 });
+    }
+    Object.keys(local).forEach(function (id) {
+      var b = base[id];
+      if (!b || b.b || b.v !== local[id]) anotar(id, local[id], false);
+    });
+    Object.keys(base).forEach(function (id) {
+      if (!base[id].b && !(id in local) && id.indexOf('valores|') !== 0) anotar(id, '', true);
+    });
+    localStorage.setItem(SYNC_PEND_KEY, JSON.stringify(nuevosPend));
+    return cambios;
+  }
+
+  function sincronizarDatos(manual, alSalir) {
+    if (!CFG.EXEC_URL || !navigator.onLine) { if (manual) aviso('Necesitas internet para sincronizar.', true); return; }
+    if (syncNoDisponible && !manual) return;
+    var secreto = manual ? secretoParaSubir() : obtenerSecreto();
+    if (!secreto) return;
+    if (syncEnCurso) { syncOtraVez = true; return; }
+    clearTimeout(syncTimer);
+
+    var local = estadoLocal();
+    var cambios = cambiosLocales(local);
+    if (alSalir && !cambios.length) return;
+    var hist = leerHistorial();
+    var cuerpo = {
+      secreto: secreto, accion: 'sync', cambios: cambios,
+      ids: hist.map(function (h) { return h.payload.sesion_id; }),
+      desde: hist.length >= HIST_MAX ? hist[hist.length - 1].payload.fecha : null,
+    };
+    syncEnCurso = true;
+    if (manual) aviso('Sincronizando con tu otro iPhone…');
+    fetch(CFG.EXEC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(cuerpo),
+      keepalive: !!alSalir,
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (res) {
+        syncEnCurso = false;
+        if (!res || !res.ok || !res.sync) {
+          if (res && /autoriz/i.test(res.error || '')) {
+            localStorage.removeItem(SECRETO_KEY);
+            if (manual) aviso('Clave incorrecta. Vuelve a intentarlo.', true);
+          } else {
+            syncNoDisponible = true; // Apps Script sin la acción 'sync' todavía
+            if (manual) aviso('Actualiza el Apps Script (nueva versión) para sincronizar entre teléfonos.', true);
+          }
+          pintarEstadoSync();
+          return;
+        }
+        syncNoDisponible = false;
+        // Si algo cambió aquí mientras viajaba la petición, no se pisa: se repite luego.
+        if (JSON.stringify(estadoLocal()) !== JSON.stringify(local)) { syncOtraVez = true; }
+        else aplicarSync(res, local, manual);
+        if (syncOtraVez) { syncOtraVez = false; programarSync(); }
+        pintarEstadoSync();
+      })
+      .catch(function () {
+        syncEnCurso = false;
+        if (manual) aviso('Sin conexión con Google Sheets. Intenta de nuevo.', true);
+      });
+  }
+
+  function aplicarSync(res, local, manual) {
+    var entradas = {}, valores = {}, pesos = [], rutinas = [], borradas = {};
+    (res.entradas || []).forEach(function (e) {
+      var id = e.c + '|' + e.k;
+      entradas[id] = { v: e.v, b: !!e.b };
+      if (e.b) return;
+      var val; try { val = JSON.parse(e.v); } catch (err) { return; }
+      if (e.c === 'pesos') pesos.push(val);
+      else if (e.c === 'rutinas') rutinas.push(val);
+      else if (e.c === 'valores') valores[e.k] = e.v;
+      else if (e.c === 'histBorradas') borradas[e.k] = 1;
+    });
+    var tocado = false;
+
+    pesos.sort(function (a, b) { return String(b.fecha).localeCompare(String(a.fecha)) || String(b.id).localeCompare(String(a.id)); });
+    if (JSON.stringify(pesos) !== JSON.stringify(leerPesos())) { localStorage.setItem(PESOS_KEY, JSON.stringify(pesos)); tocado = true; }
+
+    var viejas = leerRutinasCustom(), pos = {};
+    viejas.forEach(function (r, i) { pos[r.id] = i; });
+    rutinas.sort(function (a, b) {
+      var pa = a.id in pos ? pos[a.id] : 1e9, pb = b.id in pos ? pos[b.id] : 1e9;
+      return pa - pb || String(a.id).localeCompare(String(b.id));
+    });
+    if (JSON.stringify(rutinas) !== JSON.stringify(viejas)) { localStorage.setItem(RUTINAS_KEY, JSON.stringify(rutinas)); tocado = true; }
+
+    if (valores.prefs && valores.prefs !== JSON.stringify(prefs)) {
+      localStorage.setItem(PREFS_KEY, valores.prefs);
+      leerPrefs();
+      document.body.classList.toggle('sin-animaciones', !prefs.animaciones);
+    }
+
+    // Sesiones borradas en el otro teléfono: fuera de aquí también.
+    var misBorradas = leerBorradas(), hist = leerHistorial(), antes = hist.length;
+    Object.keys(borradas).forEach(function (id) { if (!misBorradas[id]) misBorradas[id] = 1; });
+    localStorage.setItem(BORRADAS_KEY, JSON.stringify(misBorradas));
+    hist = hist.filter(function (h) { return !misBorradas[h.payload.sesion_id]; });
+    if (hist.length !== antes) { escribirHistorial(hist); tocado = true; }
+    var nuevas = Array.isArray(res.sesiones) ? unirHistorial(res.sesiones) : 0;
+    if (nuevas) tocado = true;
+
+    var borrador = valores.borrador;
+    var traido = false;
+    if (borrador != null && borrador !== local['valores|borrador']) {
+      if (borrador === 'null') {
+        if (sesion) {
+          clearInterval(cronoSesionInt);
+          detenerDescanso();
+          ocultar('descanso');
+          sesion = null;
+          localStorage.removeItem(BORRADOR_KEY);
+          aviso('El entreno en curso se cerró en tu otro iPhone.');
+          tocado = true;
+        }
+      } else {
+        try {
+          var otra = JSON.parse(borrador);
+          if (otra && otra.ejercicios) {
+            var habia = !!sesion;
+            sesion = otra;
+            localStorage.setItem(BORRADOR_KEY, borrador);
+            if (tabActual === 'sesion') abrirSesion();
+            else { arrancarCronoSesion(); actualizarBannerSesionActiva(); }
+            traido = true;
+            if (!habia) aviso('Entreno en curso traído de tu otro iPhone: ' + (sesion.titulo || ''));
+          }
+        } catch (err) {}
+      }
+    }
+
+    // El estado acordado queda como nueva base; los pendientes ya están en la Sheet.
+    localStorage.setItem(SYNC_BASE_KEY, JSON.stringify({ entradas: entradas, en: Date.now() }));
+    localStorage.removeItem(SYNC_PEND_KEY);
+    syncUltimaVez = Date.now();
+
+    var encima = ['pantalla-ajustes', 'pantalla-detalle'].some(function (id) { return $(id) && !$(id).classList.contains('oculto'); });
+    if (tocado && tabActual !== 'sesion' && !encima) irATab(TABS.indexOf(tabActual) >= 0 ? tabActual : 'dashboard');
+    if (manual) aviso(nuevas ? 'Sincronizado: ' + nuevas + ' sesión(es) nuevas del otro iPhone.' : (tocado || traido ? 'Sincronizado con tu otro iPhone.' : 'Todo estaba al día.'));
+  }
+
+  function pintarEstadoSync() {
+    var t = $('ajustes-sync-dispositivos');
+    if (!t) return;
+    if (syncNoDisponible) { t.textContent = 'Falta actualizar el Apps Script (nueva versión).'; return; }
+    var base = leerJSON(SYNC_BASE_KEY, null);
+    var en = syncUltimaVez || (base && base.en);
+    if (!en) { t.textContent = 'Aún no se ha sincronizado este teléfono.'; return; }
+    var min = Math.round((Date.now() - en) / 60000);
+    t.textContent = 'Última sincronización: ' + (min < 1 ? 'hace un momento' : min < 60 ? 'hace ' + min + ' min' : new Date(en).toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
   }
 
   function marcarEstado(clase) {
@@ -2725,7 +2938,7 @@
     detenerDescanso();
     ocultar('descanso');
     sesion = null;
-    localStorage.removeItem(BORRADOR_KEY);
+    quitarBorrador();
     irATab('dashboard');
     aviso('Sesión descartada.');
   }
@@ -2747,6 +2960,7 @@
     $('btn-ajuste-anim').classList.toggle('on', prefs.animaciones);
 
     $('ajustes-sync-status').textContent = CFG.EXEC_URL ? 'Conectado a Google Sheets' : 'Pendiente URL /exec';
+    pintarEstadoSync();
   }
 
   function exportarDatos() {
@@ -2951,6 +3165,7 @@
     });
     $('btn-exportar-datos').addEventListener('click', exportarDatos);
     $('btn-recuperar-historial').addEventListener('click', function () { recuperarHistorial(true); });
+    $('btn-sincronizar-ahora').addEventListener('click', function () { sincronizarDatos(true); });
     $('btn-importar-datos').addEventListener('click', function () {
       $('input-archivo-importar').click();
     });
@@ -2959,12 +3174,18 @@
     });
 
     window.addEventListener('online', sincronizar);
+    // Al volver a la app trae lo del otro teléfono; al salir sube lo pendiente.
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') sincronizarDatos(false, true);
+      else if (Date.now() - syncUltimaVez > 20000) sincronizarDatos(false);
+    });
 
     recuperarBorrador();
     restaurarDescanso();
     // Celular nuevo (historial vacío) con clave ya guardada: recupera solo.
     if (!leerHistorial().length && obtenerSecreto()) recuperarHistorial(false);
     sincronizar();
+    setTimeout(function () { sincronizarDatos(false); }, 800);
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('sw.js').catch(function () {});

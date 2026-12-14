@@ -3,7 +3,7 @@
 // Se pega como ARCHIVO NUEVO en el proyecto Apps Script "Informe Salud Semanal"
 // (el mismo que tiene InformeSalud.gs). Reutiliza CFG.sheetId de ese archivo.
 //
-// Hace tres cosas:
+// Hace cuatro cosas (la 4.ª, accion 'sync', mantiene iguales dos teléfonos):
 //   1. doPost(e)              → recibe una sesión desde la PWA y la guarda en la
 //                               pestaña "Ejercicios" del Sheet registro_salud_completo.
 //   2. leerSesionesFuerza_()  → lee esa pestaña y devuelve EXACTAMENTE la misma forma
@@ -40,6 +40,12 @@ function doPost(e) {
     // Lectura: la app pide su historial (celular nuevo o borrado). Mismo secreto.
     if (body.accion === 'historial') {
       return jsonSalida_({ ok: true, sesiones: historialParaApp_() });
+    }
+
+    // Sincronización entre dispositivos (dos iPhone): peso corporal, rutinas propias,
+    // ajustes, entreno en curso y sesiones borradas. Ver la sección SYNC más abajo.
+    if (body.accion === 'sync') {
+      return jsonSalida_(syncDispositivos_(body));
     }
 
     // Permite mandar una sesión suelta o varias en un lote (cola offline de la app).
@@ -309,6 +315,83 @@ function historialParaApp_() {
   }
   lista.sort(function (a, b) { return new Date(b.fecha) - new Date(a.fecha); });
   return lista;
+}
+
+// ── SYNC ENTRE DISPOSITIVOS ───────────────────────────────────────────────────
+// Pestaña "AppSync": una fila por dato de la app (Coleccion, Clave, Valor JSON,
+// Modificado en ms, Borrado). La app manda solo lo que cambió en ese teléfono, con la
+// hora en que cambió; aquí gana siempre el más reciente (por dato, no por todo junto).
+// Así dos iPhone pueden editar cosas distintas sin pisarse. Responde con todo el estado
+// y con las sesiones de la pestaña Ejercicios que a ese teléfono le faltan.
+var APP_HOJA_SYNC = 'AppSync';
+var APP_HEADERS_SYNC = ['Coleccion', 'Clave', 'Valor', 'Modificado', 'Borrado'];
+
+function syncDispositivos_(body) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  var entradas;
+  try {
+    var hoja = hojaSync_();
+    var filas = hoja.getLastRow() >= 2
+      ? hoja.getRange(2, 1, hoja.getLastRow() - 1, APP_HEADERS_SYNC.length).getValues() : [];
+    var mapa = {}, orden = [];
+    filas.forEach(function (f) {
+      var c = String(f[0] || ''), k = String(f[1] || '');
+      if (!c || !k) return;
+      var v = typeof f[2] === 'string' ? f[2] : JSON.stringify(f[2]);
+      var id = c + '|' + k;
+      if (!mapa[id]) orden.push(id);
+      mapa[id] = { c: c, k: k, v: v, m: Number(f[3]) || 0, b: f[4] === true || f[4] === 1 || String(f[4]) === '1' };
+    });
+
+    var cambio = false;
+    (body.cambios || []).forEach(function (x) {
+      if (!x || !x.c || x.k == null) return;
+      var id = x.c + '|' + x.k, m = Number(x.m) || 0, act = mapa[id];
+      var v = x.b ? '' : String(x.v == null ? 'null' : x.v);
+      if (v.length > 49000) return; // límite de una celda de Sheets
+      if (act && act.m >= m) return; // lo guardado es igual o más reciente: gana
+      if (!act) orden.push(id);
+      mapa[id] = { c: String(x.c), k: String(x.k), v: v, m: m, b: !!x.b };
+      cambio = true;
+    });
+
+    if (cambio) {
+      var salida = orden.map(function (id) { var e = mapa[id]; return [e.c, e.k, e.v, e.m, e.b ? 1 : 0]; });
+      if (hoja.getLastRow() >= 2) hoja.getRange(2, 1, hoja.getLastRow() - 1, APP_HEADERS_SYNC.length).clearContent();
+      if (salida.length) {
+        hoja.getRange(2, 1, salida.length, 3).setNumberFormat('@'); // texto: que no convierta fechas ni números
+        hoja.getRange(2, 1, salida.length, APP_HEADERS_SYNC.length).setValues(salida);
+      }
+    }
+    entradas = orden.map(function (id) { return mapa[id]; });
+  } finally {
+    lock.releaseLock();
+  }
+
+  // Sesiones que ese teléfono no tiene (por sesion_id), sin las borradas.
+  var sesiones = [];
+  if (Array.isArray(body.ids)) {
+    var tiene = {}, borradas = {};
+    body.ids.forEach(function (id) { tiene[id] = true; });
+    entradas.forEach(function (e) { if (e.c === 'histBorradas' && !e.b) borradas[e.k] = true; });
+    var desde = body.desde ? new Date(body.desde).getTime() : 0;
+    sesiones = historialParaApp_().filter(function (s) {
+      return !tiene[s.sesion_id] && !borradas[s.sesion_id] && (!desde || new Date(s.fecha).getTime() >= desde);
+    });
+  }
+  return { ok: true, sync: true, entradas: entradas, sesiones: sesiones, ahora: Date.now() };
+}
+
+function hojaSync_() {
+  var ss = SpreadsheetApp.openById(CFG.sheetId);
+  var hoja = ss.getSheetByName(APP_HOJA_SYNC);
+  if (!hoja) {
+    hoja = ss.insertSheet(APP_HOJA_SYNC);
+    hoja.getRange(1, 1, 1, APP_HEADERS_SYNC.length).setValues([APP_HEADERS_SYNC]);
+    hoja.setFrozenRows(1);
+  }
+  return hoja;
 }
 
 // ── UTILIDADES LOCALES (con sufijo App_ para no chocar con las del motor) ──────
